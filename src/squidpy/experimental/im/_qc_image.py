@@ -22,7 +22,8 @@ from squidpy.experimental.im._qc_metrics import _HNE_METRICS, InputKind, QCMetri
 from squidpy.experimental.im._utils import (
     TileGrid,
     get_element_data,
-    get_mask_dask,
+    get_mask_dask_aligned,
+    resolve_scale,
     resolve_tissue_mask,
     save_tile_grid_to_shapes,
 )
@@ -151,10 +152,13 @@ def qc_image(
 
     # Compute QC metrics
     img_node = sdata.images[image_key]
-    img_da = get_element_data(img_node, scale, "image", image_key)
+    level = resolve_scale(img_node, scale, "image", image_key)
+    img_da = get_element_data(img_node, level, "image", image_key)
     img_yxc = _ensure_dim_order(img_da, "yxc")
     gray = _to_gray_dask_yx(img_yxc)
     H, W = int(gray.shape[0]), int(gray.shape[1])
+    full = get_element_data(img_node, "scale0", "image", image_key)
+    to_scale0 = (full.sizes["y"] / H, full.sizes["x"] / W)
 
     tg = TileGrid(H, W, tile_size=tile_size)
     obs_names = tg.names()
@@ -180,7 +184,7 @@ def qc_image(
         mask_key_resolved = resolve_tissue_mask(
             sdata, image_key=image_key, scale=scale, tissue_mask_key=tissue_mask_key
         )
-        raw_mask = get_mask_dask(sdata, mask_key=mask_key_resolved, scale=scale)
+        raw_mask = get_mask_dask_aligned(sdata, mask_key=mask_key_resolved, target_hw=(H, W))
         _tissue_binary_da = (raw_mask > 0).astype(np.float32).rechunk((tg.ty, tg.tx))
 
     if InputKind.GRAYSCALE in groups:
@@ -243,7 +247,6 @@ def qc_image(
     # Build AnnData
     metric_names = list(metrics)
     first = next(iter(all_scores.values()))
-    cents, _ = tg.centroids_and_polygons()
     n_tiles = first.size
     X = np.column_stack([all_scores[n].ravel() for n in metric_names])
     var_names = [f"qc_{n}" for n in metric_names]
@@ -251,9 +254,6 @@ def qc_image(
     adata = AnnData(X=X)
     adata.var_names = var_names
     adata.obs_names = obs_names
-    adata.obs["centroid_y"] = cents[:, 0]
-    adata.obs["centroid_x"] = cents[:, 1]
-    adata.obsm["spatial"] = cents
 
     tissue = np.zeros(n_tiles, dtype=bool)
     back = ~tissue
@@ -261,15 +261,8 @@ def qc_image(
     unfocus_scores: np.ndarray | None = None
 
     if detect_outliers:
-        if detect_tissue:
-            tissue, back = _classify_tiles_by_tissue(
-                tg,
-                sdata=sdata,
-                image_key=image_key,
-                scale=scale,
-                tissue_mask_key=tissue_mask_key,
-                binary_mask_da=_tissue_binary_da,
-            )
+        if detect_tissue and _tissue_binary_da is not None:
+            tissue, back = _classify_tiles_by_tissue(tg, _tissue_binary_da)
             logger.info(f"- Classified tiles: background: {back.sum()}, tissue: {tissue.sum()}.")
 
         if detect_tissue and tissue.any():
@@ -300,7 +293,7 @@ def qc_image(
         "n_tiles_y": tg.tiles_y,
         "n_tiles_x": tg.tiles_x,
         "image_key": image_key,
-        "scale": scale,
+        "scale": level,
         "is_hne": is_hne,
         "detect_tissue": detect_tissue,
         "outlier_threshold": outlier_threshold,
@@ -313,7 +306,14 @@ def qc_image(
     shapes_key = f"qc_img_{image_key}_grid"
 
     # Build shapes first (need the index for tile_id linkage)
-    save_tile_grid_to_shapes(sdata, tg=tg, shapes_key=shapes_key, copy_transforms_from_key=image_key)
+    save_tile_grid_to_shapes(
+        sdata, tg=tg, shapes_key=shapes_key, copy_transforms_from_key=image_key, to_scale0=to_scale0
+    )
+    # Tile centres in scale0 pixels, x first like the rest of squidpy
+    centroids = sdata.shapes[shapes_key].geometry.centroid
+    adata.obs["centroid_x"] = centroids.x.to_numpy()
+    adata.obs["centroid_y"] = centroids.y.to_numpy()
+    adata.obsm["spatial"] = adata.obs[["centroid_x", "centroid_y"]].to_numpy()
 
     # Set spatialdata linkage on adata BEFORE TableModel.parse
     adata.obs["grid_name"] = pd.Categorical([shapes_key] * len(adata))
@@ -361,32 +361,14 @@ def _to_gray_dask_yx(img_yxc: xr.DataArray) -> da.Array:
     return gray.astype(np.float32, copy=False)
 
 
-def _classify_tiles_by_tissue(
-    tg: TileGrid,
-    *,
-    sdata: SpatialData,
-    image_key: str,
-    scale: str = "scale0",
-    tissue_mask_key: str | None = None,
-    binary_mask_da: da.Array | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Classify tiles as tissue or background based on a binary mask.
+def _classify_tiles_by_tissue(tg: TileGrid, binary_mask_da: da.Array) -> tuple[np.ndarray, np.ndarray]:
+    """Classify tiles as tissue or background from a binary mask of the grid's shape.
 
     Returns
     -------
     tissue, background
         Boolean arrays of shape ``(n_tiles,)``.
     """
-    if binary_mask_da is None:
-        mask_key_resolved = resolve_tissue_mask(
-            sdata, image_key=image_key, scale=scale, tissue_mask_key=tissue_mask_key
-        )
-        raw_mask = get_mask_dask(sdata, mask_key=mask_key_resolved, scale=scale)
-        binary_mask_da = (raw_mask > 0).astype(np.float32).rechunk((tg.ty, tg.tx))
-
-    H, W = binary_mask_da.shape
-    tiles_y = (H + tg.ty - 1) // tg.ty
-    tiles_x = (W + tg.tx - 1) // tg.tx
 
     def _mean_block(block: np.ndarray) -> np.ndarray:
         return np.array([[float(block.mean())]], dtype=np.float32)
@@ -395,10 +377,9 @@ def _classify_tiles_by_tissue(
         _mean_block,
         binary_mask_da,
         dtype=np.float32,
-        chunks=((1,) * tiles_y, (1,) * tiles_x),
+        chunks=((1,) * tg.tiles_y, (1,) * tg.tiles_x),
     )
-    n_tiles = tg.tiles_y * tg.tiles_x
-    frac = frac_da.compute().ravel()[:n_tiles]
+    frac = frac_da.compute().ravel()
 
     tissue = frac > 0.5
     return tissue, ~tissue
