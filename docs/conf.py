@@ -55,8 +55,6 @@ myst_heading_anchors = 2
 # This pattern also affects html_static_path and html_extra_path.
 exclude_patterns = [
     *DEFAULTS.exclude_patterns,
-    "notebooks/README.rst",
-    "notebooks/CONTRIBUTING.rst",
     "release/changelog/*",
     "build",
 ]
