@@ -13,7 +13,7 @@ from numba import njit, prange
 from scanpy import logging as logg
 from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
-from scipy.sparse import spmatrix
+from scipy.sparse import issparse, spmatrix
 from sklearn.metrics import pairwise_distances
 from sklearn.preprocessing import normalize
 from spatialdata import SpatialData
@@ -333,39 +333,32 @@ def _occur_count(  # noqa: PLR0917, numba requires positional arguments
 
 
 @njit(parallel=True, fastmath=True, cache=True)
-def _co_occurrence_helper(v_x: NDArrayA, v_y: NDArrayA, v_radium: NDArrayA, labs: NDArrayA) -> NDArrayA:
-    """
-    Fast co-occurrence probability computation using the new numba-accelerated counting.
+def _count_graph_pairs(  # noqa: PLR0917, numba requires positional arguments
+    spatial_x: NDArrayA,
+    spatial_y: NDArrayA,
+    thresholds: NDArrayA,
+    labels: NDArrayA,
+    indptr: NDArrayA,
+    indices: NDArrayA,
+    n_labels: int,
+) -> NDArrayA:
+    counts = np.zeros((n_labels, n_labels, len(thresholds)), dtype=np.int64)
+    for radius_index in prange(len(thresholds)):
+        for source in range(len(labels)):
+            for edge in range(indptr[source], indptr[source + 1]):
+                target = indices[edge]
+                if source == target:
+                    continue
+                dx = spatial_x[source] - spatial_x[target]
+                dy = spatial_y[source] - spatial_y[target]
+                if dx * dx + dy * dy <= thresholds[radius_index]:
+                    counts[labels[source], labels[target], radius_index] += 1
+    return counts
 
-    Parameters
-    ----------
-    v_x : np.ndarray, float64
-         x-coordinates.
-    v_y : np.ndarray, float64
-         y-coordinates.
-    v_radium : np.ndarray, float64
-         Distance thresholds (in ascending order).
-    labs : np.ndarray
-         Cluster labels (as integers).
 
-    Returns
-    -------
-    occ_prob : np.ndarray
-         A 3D array of shape (k, k, len(v_radium)-1) containing the co-occurrence probabilities.
-    labs_unique : np.ndarray
-         Array of unique labels.
-    """
-    n = len(v_x)
-    labs_unique = np.unique(labs)
-    k = len(labs_unique)
-    # l_val is the number of bins; here we assume the thresholds come from v_radium[1:].
-    l_val = len(v_radium) - 1
-    # Compute squared thresholds from the interval (skip the first value)
-    thresholds = (v_radium[1:]) ** 2
-
-    # Compute co-occurence counts.
-    counts = _occur_count(v_x, v_y, thresholds, labs, n, k, l_val)
-
+@njit(parallel=True, fastmath=True, cache=True)
+def _co_occurrence_probabilities(counts: NDArrayA) -> NDArrayA:
+    k, _, l_val = counts.shape
     occ_prob = np.zeros((k, k, l_val), dtype=np.float64)
     row_sums = counts.sum(axis=0)
     totals = row_sums.sum(axis=0)
@@ -391,6 +384,8 @@ def co_occurrence(
     interval: int | NDArrayA = 50,
     copy: bool = False,
     table_key: str | None = None,
+    connectivity_key: str | None = None,
+    graph_radius: float | None = None,
 ) -> tuple[NDArrayA, NDArrayA] | None:
     """
     Compute co-occurrence probability of clusters.
@@ -404,6 +399,15 @@ def co_occurrence(
     interval
         Distances interval at which co-occurrence is computed. If :class:`int`, uniformly spaced interval
         of the given size will be used.
+    connectivity_key
+        Key in `adata.obsp` for an optional sparse radius graph. The graph must store
+        both directions of every pair within the largest evaluated radius in the
+        first two spatial dimensions, including explicit edges for coincident cells.
+        Completeness is the caller's responsibility. Distances are evaluated from
+        the spatial coordinates using the graph's stored edges as candidates.
+    graph_radius
+        Radius used to build the graph, in the same units as the spatial coordinates.
+        Required with `connectivity_key`. All evaluated cutoffs must be at most this radius.
     %(copy)s
 
     Returns
@@ -440,8 +444,31 @@ def co_occurrence(
     spatial_x = spatial[:, 0]
     spatial_y = spatial[:, 1]
 
-    # Compute co-occurrence probabilities using the fast numba routine.
-    out = _co_occurrence_helper(spatial_x, spatial_y, interval, labs)
+    if (connectivity_key is None) != (graph_radius is None):
+        raise ValueError("`connectivity_key` and `graph_radius` must be supplied together.")
+    if graph_radius is not None:
+        if not np.isfinite(graph_radius) or graph_radius <= 0:
+            raise ValueError("`graph_radius` must be finite and positive.")
+        if not np.isfinite(interval).all() or np.any(interval < 0):
+            raise ValueError("Graph-based co-occurrence requires finite, nonnegative interval values.")
+        if interval[-1] > fp(graph_radius):
+            raise ValueError(f"The largest cutoff ({interval[-1]:g}) exceeds `graph_radius` ({graph_radius:g}).")
+
+    thresholds = interval[1:] ** 2
+    n_labels = len(original_clust.cat.categories)
+    if connectivity_key is None:
+        counts = _occur_count(spatial_x, spatial_y, thresholds, labs, len(labs), n_labels, len(thresholds))
+    else:
+        assert_key_in_adata(adata, connectivity_key, attr="obsp")
+        graph = adata.obsp[connectivity_key]
+        if not issparse(graph):
+            raise TypeError(f"`adata.obsp[{connectivity_key!r}]` must be sparse.")
+        graph = graph.tocsr()
+        if not graph.has_canonical_format:
+            graph = graph.copy()
+            graph.sum_duplicates()
+        counts = _count_graph_pairs(spatial_x, spatial_y, thresholds, labs, graph.indptr, graph.indices, n_labels)
+    out = _co_occurrence_probabilities(counts)
     start = logg.info(f"Calculating co-occurrence probabilities for `{len(interval)}` intervals")
 
     if copy:

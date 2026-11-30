@@ -3,12 +3,13 @@ from __future__ import annotations
 from typing import Any, Literal
 
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
 from pandas.testing import assert_frame_equal
 
 from squidpy._constants._pkg_constants import Key
-from squidpy.gr import co_occurrence, spatial_autocorr
+from squidpy.gr import co_occurrence, spatial_autocorr, spatial_neighbors_radius
 from squidpy.gr._ppatterns import _find_min_max
 
 MORAN_K = "moranI"
@@ -184,6 +185,60 @@ def test_co_occurrence(adata: AnnData):
     assert arr.ndim == 3
     assert arr.shape[2] == 49
     assert arr.shape[1] == arr.shape[0] == adata.obs["leiden"].unique().shape[0]
+
+
+def test_co_occurrence_radius_graph():
+    adata = AnnData(np.zeros((5, 1)), obs=pd.DataFrame({"cell_type": pd.Categorical(["T", "M", "M", "T", "M"])}))
+    adata.obsm["spatial"] = np.array([[0, 0], [4, 0], [8, 0], [15, 0], [25, 0]])
+    spatial_neighbors_radius(adata, radius=20, set_diag=True)
+    interval = np.array([0, 4, 10, 20])
+    expected, expected_interval = co_occurrence(adata, cluster_key="cell_type", interval=interval, copy=True)
+    actual, actual_interval = co_occurrence(
+        adata,
+        cluster_key="cell_type",
+        interval=interval,
+        connectivity_key="spatial_connectivities",
+        graph_radius=20,
+        copy=True,
+    )
+    np.testing.assert_array_equal(actual_interval, expected_interval)
+    np.testing.assert_allclose(actual, expected)
+
+
+def test_co_occurrence_radius_graph_respects_library():
+    # Identical copies have identical within-library counts, so pooling doubles
+    # every count and leaves the co-occurrence ratios unchanged.
+    adata = AnnData(
+        np.zeros((6, 1)),
+        obs=pd.DataFrame(
+            {"cell_type": pd.Categorical(["T", "M", "M"] * 2), "library": pd.Categorical(["A"] * 3 + ["B"] * 3)}
+        ),
+    )
+    adata.obsm["spatial"] = np.array([[0, 0], [4, 0], [8, 0]] * 2)
+    spatial_neighbors_radius(adata, radius=8, library_key="library")
+    interval = np.array([0, 4, 8])
+    expected, _ = co_occurrence(adata[:3], cluster_key="cell_type", interval=interval, copy=True)
+    actual, _ = co_occurrence(
+        adata,
+        cluster_key="cell_type",
+        interval=interval,
+        connectivity_key="spatial_connectivities",
+        graph_radius=8,
+        copy=True,
+    )
+    all_pairs, _ = co_occurrence(adata, cluster_key="cell_type", interval=interval, copy=True)
+    np.testing.assert_allclose(actual, expected)
+    assert not np.allclose(all_pairs, expected)
+
+    with pytest.raises(ValueError, match="exceeds"):
+        co_occurrence(
+            adata,
+            cluster_key="cell_type",
+            interval=np.array([0, 9]),
+            connectivity_key="spatial_connectivities",
+            graph_radius=8,
+            copy=True,
+        )
 
 
 def test_co_occurrence_reproducibility(adata: AnnData):
