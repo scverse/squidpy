@@ -12,7 +12,7 @@
 Squidpy is the scverse toolkit for scalable analysis and visualization of spatial molecular data.
 It builds on [scanpy](https://scanpy.scverse.org/) and [anndata](https://anndata.scverse.org/), providing streamlined APIs for feature extraction, spatial statistics, and interactive exploration of tissue sections together with microscopy images.
 
-![Squidpy overview](https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.png)
+![Squidpy overview](https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.svg?sanitize=true)
 
 ## Documentation
 

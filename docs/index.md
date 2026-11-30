@@ -12,7 +12,12 @@
 It builds on top of [scanpy](https://scanpy.scverse.org/) and [anndata](https://anndata.scverse.org/), from which it inherits modularity and scalability.
 It provides analysis tools that leverage the spatial coordinates of the data, as well as tissue images if available.
 
-[![Squidpy title figure](https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.png)](https://doi.org/10.1038/s41592-021-01358-2)
+```{image} _static/img/figure1.svg
+:alt: Squidpy title figure
+:class: dark-light
+:target: https://doi.org/10.1038/s41592-021-01358-2
+```
+
 ```{warning}
 🚨🚨🚨 **Warning!** 🚨🚨🚨
 
