@@ -418,6 +418,55 @@ def test_interaction_matrix_all_nan_raises(adata: AnnData):
         interaction_matrix(adata, cluster_key=_CK, copy=True)
 
 
+@pytest.mark.parametrize(
+    "convert",
+    [sp.csr_matrix, sp.csr_array, sp.csc_matrix, sp.csc_array],
+    ids=["csr_matrix", "csr_array", "csc_matrix", "csc_array"],
+)
+@pytest.mark.parametrize("weights", [False, True])
+def test_interaction_matrix_sparse_formats_agree(convert, weights: bool):
+    """CSC exposes ``indices``/``indptr`` column-wise -- it must match CSR, not yield the transpose."""
+    adata = _asymmetric_adata()
+    reference = interaction_matrix(adata, cluster_key=_CK, weights=weights, copy=True)
+    assert not np.array_equal(reference, reference.T), "asymmetry must reach the counts"
+
+    adata.obsp[Key.obsp.spatial_conn()] = convert(adata.obsp[Key.obsp.spatial_conn()])
+    np.testing.assert_array_equal(interaction_matrix(adata, cluster_key=_CK, weights=weights, copy=True), reference)
+
+
+def test_interaction_matrix_dense_connectivity_raises():
+    adata = _asymmetric_adata()
+    adata.obsp[Key.obsp.spatial_conn()] = adata.obsp[Key.obsp.spatial_conn()].toarray()
+    with pytest.raises(TypeError, match=r"to be a sparse matrix, found"):
+        interaction_matrix(adata, cluster_key=_CK, copy=True)
+
+
+def test_interaction_matrix_stored_zeros_and_duplicates():
+    """Stored zeros must not be counted as edges, duplicate entries count once, and input is not mutated."""
+    adj = sp.csr_matrix(
+        (np.array([1.0, 1.0, 0.0, 1.0]), np.array([1, 1, 2, 0]), np.array([0, 3, 4, 4])),
+        shape=(3, 3),
+    )
+    before = (adj.nnz, adj.indices.copy(), adj.data.copy())
+    adata = AnnData(
+        np.zeros((3, 1), dtype=np.float32),
+        obs=pd.DataFrame({_CK: pd.Categorical(["a", "b", "b"], categories=["a", "b"])}, index=list("xyz")),
+        obsp={Key.obsp.spatial_conn(): adj},
+    )
+
+    unweighted = interaction_matrix(adata, cluster_key=_CK, weights=False, copy=True)
+    weighted = interaction_matrix(adata, cluster_key=_CK, weights=True, copy=True)
+    np.testing.assert_array_equal(unweighted, [[0, 1], [1, 0]])
+    np.testing.assert_array_equal(weighted, [[0, 2], [1, 0]])
+
+    stored = adata.obsp[Key.obsp.spatial_conn()]
+    assert (stored.nnz, stored.indices.tolist(), stored.data.tolist()) == (
+        before[0],
+        before[1].tolist(),
+        before[2].tolist(),
+    )
+
+
 @pytest.mark.parametrize("show_progress_bar", [False, True])
 def test_centrality_scores_single_score(nhood_data: AnnData, show_progress_bar: bool):
     """A bare string selects one measure; ``show_progress_bar`` is what builds parallelize's queue."""
