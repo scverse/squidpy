@@ -308,7 +308,7 @@ _plotting_legend = f"""\
 legend_loc
     Location of the categorical legend. Use ``"right margin"`` (default) to place
     it outside the axes, ``"on data"`` to label each category at its median
-    coordinates, or ``None`` to hide it. Standard Matplotlib legend locations
+    coordinates, or ``None`` to hide it. Standard :meth:`matplotlib.axes.Axes.legend` locations
     such as ``"upper right"`` place the legend inside the axes. For continuous
     values, use ``colorbar`` to control the color scale.
 legend_fontsize
