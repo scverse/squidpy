@@ -43,10 +43,11 @@ class CustomDotplot(sc.pl.DotPlot):
         y = self.BASE ** -((self.dot_max * self._delta) + self._minn)
         x = self.BASE ** -((self.dot_min * self._delta) + self._minn)
         size_range = -np.logspace(x, y, self.DEFAULT_NUM_LEGEND_DOTS + 1, base=10, dtype=np.float64)
-        if self._delta == 0:
+        size_span = np.ptp(size_range)
+        if size_span == 0:
             size_range = np.ones(1, dtype=np.float64)
         else:
-            size_range = (size_range - np.min(size_range)) / (np.max(size_range) - np.min(size_range))
+            size_range = (size_range - np.min(size_range)) / size_span
             # no point in showing dot of size 0
             size_range = size_range[1:]
 
