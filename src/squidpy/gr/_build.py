@@ -593,6 +593,7 @@ def spatial_neighbors_radius(
     key_added: str = "spatial",
     copy: bool = False,
     n_jobs: int = 1,
+    gaussian_sigma: float | None = None,
 ) -> SpatialNeighborsResult | None:
     """Create a radius-based graph from spatial coordinates.
 
@@ -612,6 +613,11 @@ def spatial_neighbors_radius(
         In practice, a single value defines a disk around each observation,
         whereas a tuple defines an annulus by keeping only edges within the
         specified distance interval.
+    gaussian_sigma
+        Optional Gaussian bandwidth in the same units as the spatial coordinates.
+        Must be finite and positive. Retained edges have weight
+        ``exp(-0.5 * (distance / gaussian_sigma)**2)`` before applying any
+        ``transform``. By default, retained edges have unit weight before transformation.
     %(graph_common_params)s
     %(copy)s
     %(n_jobs_libraries)s
@@ -627,6 +633,7 @@ def spatial_neighbors_radius(
     """
     builder = RadiusBuilder(
         radius=radius,
+        gaussian_sigma=gaussian_sigma,
         percentile=percentile,
         transform=transform,
         set_diag=set_diag,
