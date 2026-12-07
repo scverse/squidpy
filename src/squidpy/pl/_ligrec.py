@@ -43,10 +43,13 @@ class CustomDotplot(sc.pl.DotPlot):
         y = self.BASE ** -((self.dot_max * self._delta) + self._minn)
         x = self.BASE ** -((self.dot_min * self._delta) + self._minn)
         size_range = -np.logspace(x, y, self.DEFAULT_NUM_LEGEND_DOTS + 1, base=10, dtype=np.float64)
-        size_range = ((size_range - np.min(size_range)) / (np.max(size_range) - np.min(size_range))).astype(np.float64)
-
-        # no point in showing dot of size 0
-        size_range = size_range[1:]
+        size_span = np.ptp(size_range)
+        if size_span == 0:
+            size_range = np.ones(1, dtype=np.float64)
+        else:
+            size_range = (size_range - np.min(size_range)) / size_span
+            # no point in showing dot of size 0
+            size_range = size_range[1:]
 
         size = size_range**self.size_exponent
         mult = (self.largest_dot - self.smallest_dot) + self.smallest_dot
@@ -333,7 +336,9 @@ def ligrec(
     label_ranges = {k: label_ranges[k] for k in sorted(label_ranges.keys())}
 
     pvals = pvals[label_ranges.keys()]
-    pvals = -np.log10(pvals + min(1e-3, alpha if alpha is not None else 1e-3)).fillna(0)
+    significant = pvals.to_numpy() <= alpha if alpha is not None else None
+    pval_offset = min(1e-3, alpha) if alpha else 1e-3
+    pvals = (-np.log10((pvals + pval_offset).clip(upper=1))).fillna(0)
 
     pvals.columns = map(_SEP.join, pvals.columns.to_flat_index())
     pvals.index = map(_SEP.join, pvals.index.to_flat_index())
@@ -350,7 +355,7 @@ def ligrec(
     adata.obs_names = pvals.index
     minn: float = np.nanmin(adata.X)
     delta = np.nanmax(adata.X) - minn
-    adata.X = (adata.X - minn) / delta
+    adata.X = (adata.X - minn) / delta if delta else np.ones_like(adata.X)
 
     try:
         if dendrogram == "both":
@@ -363,6 +368,8 @@ def ligrec(
             adata = adata[row_order, :][:, col_order]
             pvals = pvals.iloc[row_order, :].iloc[:, col_order]
             means = means.iloc[row_order, :].iloc[:, col_order]
+            if significant is not None:
+                significant = significant[np.ix_(row_order, col_order)]
         elif dendrogram is not None:
             adata.uns["dendrogram"] = get_dendrogram(adata)
     except IndexError:
@@ -421,8 +428,8 @@ def ligrec(
         else:
             dp.ax_dict["mainplot_ax"].set_xticklabels(labs)
 
-    if alpha is not None:
-        yy, xx = np.where((pvals.values + alpha) >= -np.log10(alpha))
+    if significant is not None:
+        yy, xx = np.where(significant)
         if len(xx) and len(yy):
             # for dendrogram='both', they are already re-ordered
             mapper = (
