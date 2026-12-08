@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import Any, Literal
@@ -255,9 +254,10 @@ def spatial_autocorr(
     start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` thread(s)")
     if n_perms is not None:
         assert_positive(n_perms, name="n_perms")
-    func = params["func"]
-    with numba_threads(n_jobs), _perm_progress(func, n_perms, show=show_progress_bar) as progress:
-        res = func(g, vals, n_perms=n_perms or 0, rng=rng, working_memory=working_memory, **progress)  # type: ignore
+    with numba_threads(n_jobs), _perm_progress(n_perms, show=show_progress_bar) as progress:
+        res = params["func"](  # type: ignore
+            g, vals, n_perms=n_perms or 0, rng=rng, working_memory=working_memory, progress=progress
+        )
     score = res.statistic
 
     # a constant feature has a NaN score; one whose permutations all score alike has `var_sim == 0`
@@ -289,17 +289,16 @@ def spatial_autocorr(
 
 
 @contextmanager
-def _perm_progress(func: Callable[..., Any], n_perms: int | None, *, show: bool) -> Generator[dict[str, Any]]:
-    """``progress`` argument for a :mod:`fast_array_utils.graph` statistic: a bar over the permutations.
+def _perm_progress(n_perms: int | None, *, show: bool) -> Generator[Callable[[int], object] | None]:
+    """A bar over the permutations and the ``progress`` callback that advances it, or `None` without a bar.
 
-    The callback gets the number of permutations done so far.
+    :mod:`fast_array_utils.graph` calls it with the number of permutations done so far.
     """
-    # TODO: drop the signature check once fast-array-utils has `progress`
-    if not show or not n_perms or "progress" not in inspect.signature(func).parameters:
-        yield {}
+    if not show or not n_perms:
+        yield None
         return
     with ProgressBar(total=n_perms, unit="permutation") as pbar:
-        yield {"progress": lambda n_done: pbar.update(n_done - pbar.n)}
+        yield lambda n_done: pbar.update(n_done - pbar.n)
 
 
 @njit(parallel=True, fastmath=True, cache=True)
