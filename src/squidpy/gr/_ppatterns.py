@@ -12,7 +12,6 @@ import pandas as pd
 from anndata import AnnData
 from fast_array_utils import graph
 from numba import njit, prange
-from numba_progress import ProgressBar
 from scanpy import logging as logg
 from scipy import stats
 from scipy.sparse import spmatrix
@@ -32,6 +31,7 @@ from squidpy._utils import (
     deprecated_randomness_param,
     get_n_numba_threads,
     numba_threads,
+    progress_bar,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
 from squidpy.gr._utils import (
@@ -164,7 +164,9 @@ def spatial_autocorr(
         Memory for the working buffers (a block of features and a batch of permutations): a number of bytes,
         or a string such as ``"512MB"`` or ``"80GiB"``. See :func:`fast_array_utils.graph.morans_i`.
         If `None`, no limit.
-    %(show_progress_bar)s
+    show_progress_bar
+        Whether to show a progress bar over the permutations. It advances once per batch of up to 128
+        permutations, so with ``n_perms = 100`` it jumps from 0 to 100 in one step.
 
     Returns
     -------
@@ -297,7 +299,7 @@ def _perm_progress(n_perms: int | None, *, show: bool) -> Generator[Callable[[in
     if not show or not n_perms:
         yield None
         return
-    with ProgressBar(total=n_perms, unit="permutation") as pbar:
+    with progress_bar(total=n_perms, unit="permutation") as pbar:
         yield lambda n_done: pbar.update(n_done - pbar.n)
 
 

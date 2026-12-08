@@ -226,3 +226,18 @@ def test_use_raw(dummy_adata: AnnData):
     df = spatial_autocorr(dummy_adata, use_raw=True, copy=True)
 
     np.testing.assert_equal(sorted(df.index), sorted(var_names))
+
+
+def test_spatial_autocorr_progress_bar_without_ipywidgets(dummy_adata: AnnData, monkeypatch, capsys):
+    """In Jupyter without ipywidgets the bar falls back to text instead of raising."""
+    import sys
+
+    import tqdm.auto
+    import tqdm.notebook
+
+    monkeypatch.setattr(tqdm.auto, "tqdm", tqdm.notebook.tqdm)  # what `tqdm.auto` picks in a Jupyter kernel
+    monkeypatch.setattr(tqdm.notebook, "IProgress", None)
+    monkeypatch.setitem(sys.modules, "ipywidgets", None)
+
+    spatial_autocorr(dummy_adata, n_perms=10, rng=0, copy=True)
+    assert "10/10" in capsys.readouterr().err
