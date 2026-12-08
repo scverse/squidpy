@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import warnings
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
@@ -162,6 +163,8 @@ def spatial_autocorr(
     %(rng)s
     %(copy)s
     %(n_jobs_threads)s
+        Called from a thread other than the main thread, such as a thread pool or the threaded scheduler
+        of :mod:`dask`, the computation runs on that thread alone.
     working_memory
         Memory for the working buffers (a block of features and a batch of permutations): a number of bytes,
         or a string such as ``"512MB"`` or ``"80GiB"``. See :func:`fast_array_utils.graph.morans_i`.
@@ -260,7 +263,10 @@ def spatial_autocorr(
         g = normalize(g, norm="l1", axis=1)
 
     n_jobs = get_n_numba_threads(n_jobs)
-    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` thread(s)")
+    # fast-array-utils runs serially off the main thread, where the caller is assumed to parallelize
+    on_main = threading.current_thread() is threading.main_thread()
+    threads = f"`{n_jobs}` thread(s)" if on_main else "1 thread (called from a non-main thread)"
+    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using {threads}")
     if n_perms is not None:
         assert_positive(n_perms, name="n_perms")
     with numba_threads(n_jobs), _perm_progress(n_perms, show=show_progress_bar) as progress:
