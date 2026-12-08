@@ -55,6 +55,7 @@ fp = np.float32
 bl = nt.boolean
 
 
+# TODO: turn the ``fast_array_utils.graph`` literals in the docstring into :func: links once it is released
 @d.dedent
 @inject_docs(key=Key.obsp.spatial_conn())
 @old_positionals(
@@ -109,14 +110,25 @@ def spatial_autocorr(
         See `#1183 <https://github.com/scverse/squidpy/issues/1183>`_.
 
     .. versionchanged:: 1.9.0
-        The statistics come from :func:`fast_array_utils.graph.morans_i` and
-        :func:`fast_array_utils.graph.gearys_c`. Permutations run on numba threads, and
-        ``n_jobs = None`` now uses all ``NUMBA_NUM_THREADS`` threads instead of one process.
-        Permutations now move the values over the fixed graph (``P W P^T``), the randomization null of
-        :cite:`pysal`; before, only the rows of the graph were shuffled. With the new random stream,
-        ``'var_sim'``, ``'pval_sim'`` and ``'pval_z_sim'`` differ from earlier versions.
-        The scores, ``'var_norm'`` and ``'pval_norm'`` are unaffected.
-        ``backend`` has no effect.
+        The statistics come from ``fast_array_utils.graph.morans_i`` and ``fast_array_utils.graph.gearys_c``.
+        This changes the results as follows.
+
+        - Permutations move the values over the fixed graph (``P W P^T``), the randomization null of :cite:`pysal`.
+          Before, only the rows of the graph were shuffled. With this null and its random stream, ``'var_sim'``,
+          ``'pval_sim'`` and ``'pval_z_sim'`` differ from earlier versions. ``'I'``, ``'C'``,
+          ``'var_norm'`` and ``'pval_norm'`` don't use the permutations, so the null doesn't change them.
+        - ``'pval_sim'`` counts the permutations that tie with the observed score in both tails.
+        - With ``two_tailed = True``, ``'pval_sim'`` and ``'pval_z_sim'`` are doubled too (at most 1).
+          Before, only ``'pval_norm'`` was.
+        - Upper-tail p-values are computed with the survival function, so they no longer round to 0
+          from a z-score of about 8.3. ``'pval_z_sim'`` is NaN where ``'var_sim'`` is 0.
+        - Features that are constant or contain NaN get NaN p-values with a warning. The correction of
+          the p-values leaves them out, so the corrected p-values of the other features can change.
+        - Integer and boolean graphs are row-normalized with ``transformation = True``, and their
+          ``'var_norm'`` is computed in float64.
+        - CSC and dense graphs are accepted. Before, they raised an error.
+        - ``n_jobs`` is a number of numba threads, and `None` uses all ``NUMBA_NUM_THREADS`` threads
+          instead of one process. ``backend`` has no effect.
 
     %(seed_versionchanged)s
 
@@ -164,11 +176,14 @@ def spatial_autocorr(
     %(copy)s
     %(n_jobs_threads)s
         Called from a thread other than the main thread, such as a thread pool or the threaded scheduler
-        of :mod:`dask`, the computation runs on that thread alone.
+        of dask, the computation runs on that thread alone.
     working_memory
-        Memory for the working buffers (a block of features and a batch of permutations): a number of bytes,
-        or a string such as ``"512MB"`` or ``"80GiB"``. See :func:`fast_array_utils.graph.morans_i`.
-        If `None`, no limit.
+        Memory for the buffers that a larger budget makes faster, as an int (bytes) or a str such as ``"2GiB"``.
+        Half of it holds a block of features and the rest a batch of permutations.
+        With `None`, the blocks hold up to 384 MiB and the batches 128 permutations, which takes about 1 KiB
+        per cell. For example, Moran's I of 100 genes on 8.7M cells with 100 permutations peaks at about
+        10 GiB with `None` and at 4.5 GiB with ``"1GiB"``. For large data, pass a budget such as ``"2GiB"``.
+        The results don't depend on it. See ``fast_array_utils.graph.morans_i`` for details.
     show_progress_bar
         Whether to show a progress bar over the permutations. It advances once per batch of up to 128
         permutations, so with ``n_perms = 100`` it jumps from 0 to 100 in one step.
@@ -313,7 +328,7 @@ def spatial_autocorr(
 def _perm_progress(n_perms: int | None, *, show: bool) -> Generator[Callable[[int], object] | None]:
     """A bar over the permutations and the ``progress`` callback that advances it, or `None` without a bar.
 
-    :mod:`fast_array_utils.graph` calls it with the number of permutations done so far.
+    ``fast_array_utils.graph`` calls it with the number of permutations done so far.
     """
     if not show or not n_perms:
         yield None
@@ -499,7 +514,7 @@ def _p_value_calc(
     score
         (n_features,).
     sims
-        Permutation null per feature, from :mod:`fast_array_utils.graph`.
+        Permutation null per feature, from ``fast_array_utils.graph``.
     weights
         The spatial connectivity graph, used for the analytic (normality) p-value.
     params
