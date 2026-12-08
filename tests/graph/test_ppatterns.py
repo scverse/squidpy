@@ -255,3 +255,49 @@ def test_spatial_autocorr_graph_dtype(dummy_adata: AnnData, dtype: type, weight:
 
     kw = {"mode": "moran", "transformation": transformation, "copy": True}
     assert_frame_equal(spatial_autocorr(other, **kw), spatial_autocorr(ref, **kw))
+
+
+def _ring_graph(n: int):
+    """Each cell linked to its two ring neighbours: every cell has the same in- and out-degree."""
+    import scipy.sparse as sps
+
+    i = np.arange(n)
+    rows, cols = np.r_[i, i], np.r_[(i + 1) % n, (i - 1) % n]
+    return sps.csr_matrix((np.ones(2 * n), (rows, cols)), shape=(n, n))
+
+
+@pytest.mark.parametrize("mode", ["moran", "geary"])
+def test_spatial_autocorr_two_tailed(dummy_adata: AnnData, mode: str):
+    """``two_tailed`` doubles every p-value, capped at 1."""
+    kw = {"mode": mode, "copy": True, "rng": 0, "n_perms": 50, "corr_method": None}
+    one = spatial_autocorr(dummy_adata, two_tailed=False, **kw)
+    two = spatial_autocorr(dummy_adata, two_tailed=True, **kw).loc[one.index]
+    for col in ("pval_norm", "pval_sim", "pval_z_sim"):
+        np.testing.assert_allclose(two[col], np.minimum(2 * one[col], 1), rtol=1e-12, err_msg=col)
+    if mode == "moran":
+        assert (two["pval_sim"] == 1).any()  # the cap is exercised
+
+
+@pytest.mark.parametrize(("mode", "stat"), [("moran", "I"), ("geary", "C")])
+def test_spatial_autocorr_far_tail_and_degenerate_null(mode: str, stat: str):
+    """A strongly autocorrelated feature keeps a p-value above 0, and a feature whose permutations all
+    score alike gets no z-test."""
+    import scipy.sparse as sps
+    from scipy import stats
+
+    n = 400
+    X = np.zeros((n, 2))
+    X[:, 0] = np.sin(np.arange(n) * 2 * np.pi / n)  # smooth along the ring: z far above 8.3
+    X[5, 1] = 4.0  # one non-zero cell of a regular graph: every permutation gives the same score
+    adata = AnnData(sps.csr_matrix(X))
+    adata.var_names = ["smooth", "solo"]
+    adata.obsp[Key.obsp.spatial_conn()] = _ring_graph(n)
+
+    df = spatial_autocorr(adata, mode=mode, n_perms=20, rng=0, copy=True)
+    expected = -1 / (n - 1) if mode == "moran" else 1.0
+    z = np.abs(df.loc["smooth", stat] - expected) / np.sqrt(df.loc["smooth", "var_norm"])
+    assert 8.3 < z < 37
+    assert df.loc["smooth", "pval_norm"] > 0
+    np.testing.assert_allclose(df.loc["smooth", "pval_norm"], stats.norm.sf(z), rtol=1e-6)
+    assert df.loc["solo", "var_sim"] == 0
+    assert np.isnan(df.loc["solo", "pval_z_sim"])

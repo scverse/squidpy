@@ -148,7 +148,8 @@ def spatial_autocorr(
     %(n_perms)s
         If `None`, only p-values under normality assumption are computed.
     two_tailed
-        If `True`, p-values are two-tailed, otherwise they are one-tailed.
+        If `True`, the p-values ``'pval_norm'``, ``'pval_sim'`` and ``'pval_z_sim'`` are two-tailed
+        (twice the one-tailed p-value, at most 1), otherwise they are one-tailed.
     %(corr_method)s
     use_raw
         Whether to access :attr:`anndata.AnnData.raw`. Only used when ``attr = 'X'``.
@@ -510,11 +511,13 @@ def _p_value_calc(
 
     # get p-value based on standard normal approximation from permutations
     var_sim = sims.var
-    z_sim = (score - sims.mean) / np.sqrt(var_sim)
-    p_z_sim = np.full(z_sim.shape, np.nan)  # NaN where z is undefined, which neither mask selects
+    # no z-score where every permutation scores alike
+    z_sim = np.where(var_sim > 0, (score - sims.mean) / np.sqrt(var_sim), np.nan)
+    p_z_sim = stats.norm.sf(np.abs(z_sim))  # the smaller tail
 
-    p_z_sim[z_sim > 0] = 1 - stats.norm.cdf(z_sim[z_sim > 0])
-    p_z_sim[z_sim <= 0] = stats.norm.cdf(z_sim[z_sim <= 0])
+    if params["two_tailed"]:
+        p_sim = np.minimum(2.0 * p_sim, 1.0)
+        p_z_sim *= 2.0
 
     results["pval_z_sim"] = p_z_sim
     results["pval_sim"] = p_sim
@@ -553,9 +556,8 @@ def _analytic_pval(score: NDArrayA, g: spmatrix | NDArrayA, params: dict[str, An
     seScore_norm = Vscore_norm ** (1 / 2.0)
 
     z_norm = (score - params["expected"]) / seScore_norm
-    p_norm = np.full(score.shape, np.nan)  # constant features have a NaN score and match neither mask
-    p_norm[z_norm > 0] = 1 - stats.norm.cdf(z_norm[z_norm > 0])
-    p_norm[z_norm <= 0] = stats.norm.cdf(z_norm[z_norm <= 0])
+    # the smaller tail; `sf` keeps it above 0 far into the tail, where `1 - cdf` rounds to 0 from z = 8.3
+    p_norm = stats.norm.sf(np.abs(z_norm))
 
     if params["two_tailed"]:
         p_norm *= 2.0
