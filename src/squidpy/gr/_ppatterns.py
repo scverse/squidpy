@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import inspect
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from typing import Any, Literal
 
 import numba.types as nt
@@ -11,6 +13,7 @@ import pandas as pd
 from anndata import AnnData
 from fast_array_utils import graph
 from numba import njit, prange
+from numba_progress import ProgressBar
 from scanpy import logging as logg
 from scipy import stats
 from scipy.sparse import spmatrix
@@ -70,7 +73,7 @@ bl = nt.boolean
     "backend",
     "show_progress_bar",
 )
-@deprecated_params({"backend": "1.10.0", "show_progress_bar": "1.10.0"})
+@deprecated_params({"backend": "1.10.0"})
 @deprecated_randomness_param
 def spatial_autocorr(
     adata: AnnData | SpatialData,
@@ -89,6 +92,7 @@ def spatial_autocorr(
     copy: bool = False,
     n_jobs: int | None = None,
     working_memory: int | str | None = None,
+    show_progress_bar: bool = True,
     table_key: str | None = None,
 ) -> pd.DataFrame | None:
     """
@@ -103,7 +107,7 @@ def spatial_autocorr(
         (``'pval_sim'``, ``'pval_z_sim'``) are unaffected.
         See `#1183 <https://github.com/scverse/squidpy/issues/1183>`_.
 
-    .. versionchanged:: 1.8.5
+    .. versionchanged:: 1.9.0
         The statistics come from :func:`fast_array_utils.graph.morans_i` and
         :func:`fast_array_utils.graph.gearys_c`. Permutations run on numba threads, and
         ``n_jobs = None`` now uses all ``NUMBA_NUM_THREADS`` threads instead of one process.
@@ -111,7 +115,7 @@ def spatial_autocorr(
         :cite:`pysal`; before, only the rows of the graph were shuffled. With the new random stream,
         ``'var_sim'``, ``'pval_sim'`` and ``'pval_z_sim'`` differ from earlier versions.
         The scores, ``'var_norm'`` and ``'pval_norm'`` are unaffected.
-        ``backend`` and ``show_progress_bar`` have no effect.
+        ``backend`` has no effect.
 
     %(seed_versionchanged)s
 
@@ -159,7 +163,8 @@ def spatial_autocorr(
     %(n_jobs_threads)s
     working_memory
         Memory for the permutation buffers: a number of bytes, or a string such as ``"512MB"`` or ``"80GiB"``.
-        If `None`, :func:`fast_array_utils.graph.morans_i` chooses.
+        If `None`, no limit.
+    %(show_progress_bar)s
 
     Returns
     -------
@@ -251,8 +256,9 @@ def spatial_autocorr(
         assert_positive(n_perms, name="n_perms")
     # TODO: pass `working_memory` unconditionally once fast-array-utils has it
     memory = {} if working_memory is None else {"working_memory": working_memory}
-    with numba_threads(n_jobs):
-        res = params["func"](g, vals, n_perms=n_perms or 0, rng=rng, **memory)  # type: ignore
+    func = params["func"]
+    with numba_threads(n_jobs), _perm_progress(func, n_perms, show=show_progress_bar) as progress:
+        res = func(g, vals, n_perms=n_perms or 0, rng=rng, **memory, **progress)  # type: ignore
     score = res.statistic
 
     # a constant feature has a NaN score; one whose permutations all score alike has `var_sim == 0`
@@ -281,6 +287,20 @@ def spatial_autocorr(
     mode_str = str(params["mode"])
     stat_str = str(params["stat"])
     _save_data(adata, attr="uns", key=mode_str + stat_str, data=df, time=start)
+
+
+@contextmanager
+def _perm_progress(func: Callable[..., Any], n_perms: int | None, *, show: bool) -> Generator[dict[str, Any]]:
+    """``progress`` argument for a :mod:`fast_array_utils.graph` statistic: a bar over the permutations.
+
+    The callback gets the number of permutations done so far.
+    """
+    # TODO: drop the signature check once fast-array-utils has `progress`
+    if not show or not n_perms or "progress" not in inspect.signature(func).parameters:
+        yield {}
+        return
+    with ProgressBar(total=n_perms, unit="permutation") as pbar:
+        yield {"progress": lambda n_done: pbar.update(n_done - pbar.n)}
 
 
 @njit(parallel=True, fastmath=True, cache=True)
