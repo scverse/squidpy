@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 import warnings
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
@@ -272,16 +271,11 @@ def spatial_autocorr(
         raise NotImplementedError(f"Mode `{mode}` is not yet implemented.")
 
     g = adata.obsp[connectivity_key]
-    if not np.issubdtype(g.dtype, np.floating):  # in an int or bool graph, `_g_moments` overflows or ORs
-        g = g.astype(np.float64)
     if transformation:  # row-normalize, into a copy (in place, `normalize` would skip a CSC graph)
         g = normalize(g, norm="l1", axis=1)
 
     n_jobs = get_n_numba_threads(n_jobs)
-    # fast-array-utils runs serially off the main thread, where the caller is assumed to parallelize
-    on_main = threading.current_thread() is threading.main_thread()
-    threads = f"`{n_jobs}` thread(s)" if on_main else "1 thread (called from a non-main thread)"
-    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using {threads}")
+    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` thread(s)")
     if n_perms is not None:
         assert_positive(n_perms, name="n_perms")
     with numba_threads(n_jobs), _perm_progress(n_perms, show=show_progress_bar) as progress:
@@ -602,6 +596,9 @@ def _g_moments(w: spmatrix | NDArrayA) -> tuple[float, float, float]:
 
     See `pysal <https://pysal.org/libpysal/_modules/libpysal/weights/weights.html#W>`_ implementation.
     """
+    if not np.issubdtype(w.dtype, np.floating):  # an int graph would overflow, a bool one would OR
+        w = w.astype(np.float64)
+
     # s0
     s0 = w.sum()
 

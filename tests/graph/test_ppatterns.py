@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 import numpy as np
 import pytest
+import scipy.sparse as sps
 from anndata import AnnData
 from pandas.testing import assert_frame_equal
+from scipy import stats
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
@@ -230,8 +234,6 @@ def test_use_raw(dummy_adata: AnnData):
 
 def test_spatial_autocorr_progress_bar_without_ipywidgets(dummy_adata: AnnData, monkeypatch, capsys):
     """In Jupyter without ipywidgets the bar falls back to text instead of raising."""
-    import sys
-
     import tqdm.auto
     import tqdm.notebook
 
@@ -259,8 +261,6 @@ def test_spatial_autocorr_graph_dtype(dummy_adata: AnnData, dtype: type, weight:
 
 def _ring_graph(n: int):
     """Each cell linked to its two ring neighbours: every cell has the same in- and out-degree."""
-    import scipy.sparse as sps
-
     i = np.arange(n)
     rows, cols = np.r_[i, i], np.r_[(i + 1) % n, (i - 1) % n]
     return sps.csr_matrix((np.ones(2 * n), (rows, cols)), shape=(n, n))
@@ -282,9 +282,6 @@ def test_spatial_autocorr_two_tailed(dummy_adata: AnnData, mode: str):
 def test_spatial_autocorr_far_tail_and_degenerate_null(mode: str, stat: str):
     """A strongly autocorrelated feature keeps a p-value above 0, and a feature whose permutations all
     score alike gets no z-test."""
-    import scipy.sparse as sps
-    from scipy import stats
-
     n = 400
     X = np.zeros((n, 2))
     X[:, 0] = np.sin(np.arange(n) * 2 * np.pi / n)  # smooth along the ring: z far above 8.3
@@ -327,13 +324,13 @@ def test_spatial_autocorr_graph_format(dummy_adata: AnnData, fmt: str):
 
     assert_frame_equal(spatial_autocorr(other, **kw), spatial_autocorr(dummy_adata, **kw))
     after = other.obsp[key]
-    np.testing.assert_array_equal(*(g.toarray() if fmt == "csc" else g for g in (after, before)))
+    if fmt == "csc":
+        after, before = after.toarray(), before.toarray()
+    np.testing.assert_array_equal(after, before)
 
 
 def test_spatial_autocorr_off_main_thread(dummy_adata: AnnData):
     """Called from a worker thread, the computation runs serially there and gives the same result."""
-    from concurrent.futures import ThreadPoolExecutor
-
     kw = {"copy": True, "rng": 42, "n_perms": 50}
     with ThreadPoolExecutor(1) as pool:
         df = pool.submit(spatial_autocorr, dummy_adata, **kw).result()
