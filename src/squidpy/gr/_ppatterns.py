@@ -249,6 +249,8 @@ def spatial_autocorr(
         raise NotImplementedError(f"Mode `{mode}` is not yet implemented.")
 
     g = adata.obsp[connectivity_key]
+    if not np.issubdtype(g.dtype, np.floating):  # in an int or bool graph, `_g_moments` overflows or ORs
+        g = g.astype(np.float64)
     if transformation:  # row-normalize, into a copy (in place, `normalize` would skip a CSC graph)
         g = normalize(g, norm="l1", axis=1)
 

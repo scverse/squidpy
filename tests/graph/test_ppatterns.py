@@ -241,3 +241,17 @@ def test_spatial_autocorr_progress_bar_without_ipywidgets(dummy_adata: AnnData, 
 
     spatial_autocorr(dummy_adata, n_perms=10, rng=0, copy=True)
     assert "10/10" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("transformation", [True, False])
+@pytest.mark.parametrize(("dtype", "weight"), [(np.bool_, 1), (np.int64, 10**6)])
+def test_spatial_autocorr_graph_dtype(dummy_adata: AnnData, dtype: type, weight: int, transformation: bool):
+    """Boolean and integer graphs give the result of the same float graph (no logical OR, no int64 overflow)."""
+    key = Key.obsp.spatial_conn()
+    ref = dummy_adata.copy()
+    ref.obsp[key] = (ref.obsp[key] > 0).astype(np.float64) * weight
+    other = dummy_adata.copy()
+    other.obsp[key] = ref.obsp[key].astype(dtype)
+
+    kw = {"mode": "moran", "transformation": transformation, "copy": True}
+    assert_frame_equal(spatial_autocorr(other, **kw), spatial_autocorr(ref, **kw))
