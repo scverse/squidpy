@@ -9,9 +9,9 @@ import numba.types as nt
 import numpy as np
 import pandas as pd
 from anndata import AnnData
+from fast_array_utils import graph
 from numba import njit, prange
 from scanpy import logging as logg
-from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
 from scipy.sparse import spmatrix
 from sklearn.metrics import pairwise_distances
@@ -26,12 +26,10 @@ from squidpy._utils import (
     NDArrayA,
     RNGLike,
     SeedLike,
-    Signal,
-    SigQueue,
     deprecated_params,
     deprecated_randomness_param,
-    get_n_processes,
-    parallelize,
+    get_n_numba_threads,
+    numba_threads,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
 from squidpy.gr._utils import (
@@ -72,6 +70,7 @@ bl = nt.boolean
     "backend",
     "show_progress_bar",
 )
+@deprecated_params({"backend": "1.10.0", "show_progress_bar": "1.10.0"})
 @deprecated_randomness_param
 def spatial_autocorr(
     adata: AnnData | SpatialData,
@@ -89,8 +88,7 @@ def spatial_autocorr(
     use_raw: bool = False,
     copy: bool = False,
     n_jobs: int | None = None,
-    backend: str = "loky",
-    show_progress_bar: bool = True,
+    working_memory: int | str | None = None,
     table_key: str | None = None,
 ) -> pd.DataFrame | None:
     """
@@ -104,6 +102,16 @@ def spatial_autocorr(
         ``'pval_norm'`` for Geary's C differ from earlier versions. Permutation-based p-values
         (``'pval_sim'``, ``'pval_z_sim'``) are unaffected.
         See `#1183 <https://github.com/scverse/squidpy/issues/1183>`_.
+
+    .. versionchanged:: 1.8.5
+        The statistics come from :func:`fast_array_utils.graph.morans_i` and
+        :func:`fast_array_utils.graph.gearys_c`. Permutations run on numba threads, and
+        ``n_jobs = None`` now uses all ``NUMBA_NUM_THREADS`` threads instead of one process.
+        Permutations now move the values over the fixed graph (``P W P^T``), the randomization null of
+        :cite:`pysal`; before, only the rows of the graph were shuffled. With the new random stream,
+        ``'var_sim'``, ``'pval_sim'`` and ``'pval_z_sim'`` differ from earlier versions.
+        The scores, ``'var_norm'`` and ``'pval_norm'`` are unaffected.
+        ``backend`` and ``show_progress_bar`` have no effect.
 
     %(seed_versionchanged)s
 
@@ -148,7 +156,10 @@ def spatial_autocorr(
         Which attribute of :class:`~anndata.AnnData` to access. See ``genes`` parameter for more information.
     %(rng)s
     %(copy)s
-    %(parallelize)s
+    %(n_jobs_threads)s
+    working_memory
+        Memory for the permutation buffers: a number of bytes, or a string such as ``"512MB"`` or ``"80GiB"``.
+        If `None`, :func:`fast_array_utils.graph.morans_i` chooses.
 
     Returns
     -------
@@ -184,19 +195,19 @@ def spatial_autocorr(
 
         if not use_raw:
             subset = adata[:, genes]
-            return (subset.X if layer is None else subset.layers[layer]).T, genes
+            return subset.X if layer is None else subset.layers[layer], genes
         if adata.raw is None:
             raise AttributeError("No `.raw` attribute found. Try specifying `use_raw=False`.")
         genes = list(set(genes) & set(adata.raw.var_names))
-        return adata.raw[:, genes].X.T, genes
+        return adata.raw[:, genes].X, genes
 
     def extract_obs(adata: AnnData, cols: str | Sequence[str] | None) -> tuple[NDArrayA | spmatrix, Sequence[Any]]:
         if cols is None:
             df = adata.obs.select_dtypes(include=np.number)
-            return df.T.to_numpy(), df.columns
+            return df.to_numpy(), df.columns
         if isinstance(cols, str):
             cols = [cols]
-        return adata.obs[cols].T.to_numpy(), cols
+        return adata.obs[cols].to_numpy(), cols
 
     def extract_obsm(adata: AnnData, ixs: int | Sequence[int] | None) -> tuple[NDArrayA | spmatrix, Sequence[Any]]:
         assert_key_in_adata(adata, layer, attr="obsm")
@@ -204,7 +215,7 @@ def spatial_autocorr(
             ixs = list(np.arange(adata.obsm[layer].shape[1]))
         ixs = list(np.ravel([ixs]))
 
-        return adata.obsm[layer][:, ixs].T, ixs
+        return adata.obsm[layer][:, ixs], ixs
 
     attr = normalize_choice(attr, ("obs", "X", "obsm"), name="attr")
     if attr == "X":
@@ -218,52 +229,48 @@ def spatial_autocorr(
     params = {"mode": mode, "transformation": transformation, "two_tailed": two_tailed}
 
     if mode == "moran":
-        params["func"] = morans_i
+        params["func"] = graph.morans_i
         params["stat"] = "I"
         params["expected"] = -1.0 / (adata.shape[0] - 1)  # expected score
         params["ascending"] = False
     elif mode == "geary":
-        params["func"] = gearys_c
+        params["func"] = graph.gearys_c
         params["stat"] = "C"
         params["expected"] = 1.0
         params["ascending"] = True
     else:
         raise NotImplementedError(f"Mode `{mode}` is not yet implemented.")
 
-    g = adata.obsp[connectivity_key].copy()
-    if transformation:  # row-normalize
-        normalize(g, norm="l1", axis=1, copy=False)
+    g = adata.obsp[connectivity_key]
+    if transformation:  # row-normalize, into a copy (in place, `normalize` would skip a CSC graph)
+        g = normalize(g, norm="l1", axis=1)
 
-    score = params["func"](g, vals)  # type: ignore
-
-    n_jobs = get_n_processes(n_jobs)
-    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` core(s)")
+    n_jobs = get_n_numba_threads(n_jobs)
+    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` thread(s)")
     if n_perms is not None:
         assert_positive(n_perms, name="n_perms")
-        perms = list(np.arange(n_perms))
-        rngs = np.random.default_rng(rng).spawn(n_perms)
+    # TODO: pass `working_memory` unconditionally once fast-array-utils has it
+    memory = {} if working_memory is None else {"working_memory": working_memory}
+    with numba_threads(n_jobs):
+        res = params["func"](g, vals, n_perms=n_perms or 0, rng=rng, **memory)  # type: ignore
+    score = res.statistic
 
-        score_perms = parallelize(
-            _score_helper,
-            collection=perms,
-            extractor=np.concatenate,
-            n_jobs=n_jobs,
-            backend=backend,
-            show_progress_bar=show_progress_bar,
-        )(mode=mode, g=g, vals=vals, rngs=rngs)
-    else:
-        score_perms = None
-
-    with np.errstate(divide="ignore"):
-        pval_results = _p_value_calc(score, score_perms, g, params)
+    # a constant feature has a NaN score; one whose permutations all score alike has `var_sim == 0`
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pval_results = _p_value_calc(score, res.perm, g, params)
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
     df = pd.DataFrame(data_dict, index=index)
 
     if corr_method is not None:
         for pv in filter(lambda x: "pval" in x, df.columns):
-            _, pvals_adj, _, _ = multipletests(df[pv].values, alpha=0.05, method=corr_method)
-            df[f"{pv}_{corr_method}"] = pvals_adj
+            pvals = df[pv].to_numpy(dtype=np.float64)
+            # correct the defined p-values among themselves: `multipletests` would spread a NaN over all
+            defined = np.isfinite(pvals)
+            adj = np.full(pvals.shape, np.nan)
+            if defined.any():
+                _, adj[defined], _, _ = multipletests(pvals[defined], alpha=0.05, method=corr_method)
+            df[f"{pv}_{corr_method}"] = adj
 
     df.sort_values(by=params["stat"], ascending=params["ascending"], inplace=True)
 
@@ -274,32 +281,6 @@ def spatial_autocorr(
     mode_str = str(params["mode"])
     stat_str = str(params["stat"])
     _save_data(adata, attr="uns", key=mode_str + stat_str, data=df, time=start)
-
-
-def _score_helper(
-    perms: Sequence[int],
-    mode: Literal["moran", "geary"],
-    g: spmatrix,
-    vals: NDArrayA,
-    rngs: Sequence[np.random.Generator],
-    *,
-    queue: SigQueue | None = None,
-) -> pd.DataFrame:
-    score_perms = np.empty((len(perms), vals.shape[0]))
-    func = morans_i if mode == "moran" else gearys_c
-
-    for i, p in enumerate(perms):
-        rng = rngs[p]
-        idx_shuffle = rng.permutation(g.shape[0])
-        score_perms[i, :] = func(g[idx_shuffle, :], vals)
-
-        if queue is not None:
-            queue.put(Signal.UPDATE)
-
-    if queue is not None:
-        queue.put(Signal.FINISH)
-
-    return score_perms
 
 
 @njit(parallel=True, fastmath=True, cache=True)
@@ -467,7 +448,7 @@ def _find_min_max(spatial: NDArrayA) -> tuple[float, float]:
 
 def _p_value_calc(
     score: NDArrayA,
-    sims: NDArrayA | None,
+    sims: graph.PermStats | None,
     weights: spmatrix | NDArrayA,
     params: dict[str, Any],
 ) -> dict[str, Any]:
@@ -479,7 +460,9 @@ def _p_value_calc(
     score
         (n_features,).
     sims
-        (n_simulations, n_features).
+        Permutation null per feature, from :mod:`fast_array_utils.graph`.
+    weights
+        The spatial connectivity graph, used for the analytic (normality) p-value.
     params
         Object to store relevant function parameters.
 
@@ -498,23 +481,18 @@ def _p_value_calc(
     if sims is None:
         return results
 
-    n_perms = sims.shape[0]
-    large_perm = (sims >= score).sum(axis=0)
-    # subtract total perm for negative values
-    large_perm[(n_perms - large_perm) < large_perm] = n_perms - large_perm[(n_perms - large_perm) < large_perm]
-    # get p-value based on permutation
-    p_sim: NDArrayA = (large_perm + 1) / (n_perms + 1)
+    # the smaller tail, ties counted in both: a sparse feature tied by most permutations is not significant
+    large_perm = np.minimum(sims.count_ge, sims.count_le)
+    # a constant feature has no score, so no permutation p-value either
+    p_sim: NDArrayA = np.where(np.isnan(score), np.nan, (large_perm + 1) / (sims.n_perms + 1))
 
     # get p-value based on standard normal approximation from permutations
-    e_score_sim = sims.sum(axis=0) / n_perms
-    se_score_sim = sims.std(axis=0)
-    z_sim = (score - e_score_sim) / se_score_sim
-    p_z_sim = np.empty(z_sim.shape)
+    var_sim = sims.var
+    z_sim = (score - sims.mean) / np.sqrt(var_sim)
+    p_z_sim = np.full(z_sim.shape, np.nan)  # NaN where z is undefined, which neither mask selects
 
     p_z_sim[z_sim > 0] = 1 - stats.norm.cdf(z_sim[z_sim > 0])
     p_z_sim[z_sim <= 0] = stats.norm.cdf(z_sim[z_sim <= 0])
-
-    var_sim = np.var(sims, axis=0)
 
     results["pval_z_sim"] = p_z_sim
     results["pval_sim"] = p_sim
@@ -553,7 +531,7 @@ def _analytic_pval(score: NDArrayA, g: spmatrix | NDArrayA, params: dict[str, An
     seScore_norm = Vscore_norm ** (1 / 2.0)
 
     z_norm = (score - params["expected"]) / seScore_norm
-    p_norm = np.empty(score.shape)
+    p_norm = np.full(score.shape, np.nan)  # constant features have a NaN score and match neither mask
     p_norm[z_norm > 0] = 1 - stats.norm.cdf(z_norm[z_norm > 0])
     p_norm[z_norm <= 0] = stats.norm.cdf(z_norm[z_norm <= 0])
 
