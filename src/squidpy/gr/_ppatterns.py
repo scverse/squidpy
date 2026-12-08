@@ -162,7 +162,8 @@ def spatial_autocorr(
     %(copy)s
     %(n_jobs_threads)s
     working_memory
-        Memory for the permutation buffers: a number of bytes, or a string such as ``"512MB"`` or ``"80GiB"``.
+        Memory for the working buffers (a block of features and a batch of permutations): a number of bytes,
+        or a string such as ``"512MB"`` or ``"80GiB"``. See :func:`fast_array_utils.graph.morans_i`.
         If `None`, no limit.
     %(show_progress_bar)s
 
@@ -254,11 +255,9 @@ def spatial_autocorr(
     start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` thread(s)")
     if n_perms is not None:
         assert_positive(n_perms, name="n_perms")
-    # TODO: pass `working_memory` unconditionally once fast-array-utils has it
-    memory = {} if working_memory is None else {"working_memory": working_memory}
     func = params["func"]
     with numba_threads(n_jobs), _perm_progress(func, n_perms, show=show_progress_bar) as progress:
-        res = func(g, vals, n_perms=n_perms or 0, rng=rng, **memory, **progress)  # type: ignore
+        res = func(g, vals, n_perms=n_perms or 0, rng=rng, working_memory=working_memory, **progress)  # type: ignore
     score = res.statistic
 
     # a constant feature has a NaN score; one whose permutations all score alike has `var_sim == 0`
