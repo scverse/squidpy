@@ -314,3 +314,27 @@ def test_spatial_autocorr_constant_feature(dummy_adata: AnnData, n_perms: int | 
     pval_cols = [c for c in df.columns if "pval" in c]
     assert df.loc[const, ["I", *pval_cols]].isna().all()
     assert df.drop(index=const)[pval_cols].notna().all().all()
+
+
+@pytest.mark.parametrize("fmt", ["csc", "dense"])
+def test_spatial_autocorr_graph_format(dummy_adata: AnnData, fmt: str):
+    """CSC and dense graphs give the CSR result, and row normalization leaves the caller's graph alone."""
+    key = Key.obsp.spatial_conn()
+    kw = {"mode": "moran", "copy": True, "rng": 42, "n_perms": 50}
+    other = dummy_adata.copy()
+    other.obsp[key] = other.obsp[key].tocsc() if fmt == "csc" else other.obsp[key].toarray()
+    before = other.obsp[key].copy()
+
+    assert_frame_equal(spatial_autocorr(other, **kw), spatial_autocorr(dummy_adata, **kw))
+    after = other.obsp[key]
+    np.testing.assert_array_equal(*(g.toarray() if fmt == "csc" else g for g in (after, before)))
+
+
+def test_spatial_autocorr_off_main_thread(dummy_adata: AnnData):
+    """Called from a worker thread, the computation runs serially there and gives the same result."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    kw = {"copy": True, "rng": 42, "n_perms": 50}
+    with ThreadPoolExecutor(1) as pool:
+        df = pool.submit(spatial_autocorr, dummy_adata, **kw).result()
+    assert_frame_equal(df, spatial_autocorr(dummy_adata, **kw))
