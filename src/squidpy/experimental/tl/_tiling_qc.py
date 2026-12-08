@@ -27,7 +27,7 @@ in :mod:`squidpy.experimental.im._tiling`, so this scales to
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
 import anndata as ad
 import numpy as np
@@ -40,7 +40,7 @@ from sklearn.neighbors import BallTree
 from spatialdata._logging import logger as logg
 from spatialdata.models import TableModel
 
-from squidpy._validators import assert_non_negative, assert_positive
+from squidpy._validators import assert_in_range, assert_non_negative, assert_positive
 from squidpy.experimental.im._tiling import (
     _run_tiled,
     build_tile_specs,
@@ -48,7 +48,21 @@ from squidpy.experimental.im._tiling import (
     compute_cell_info_multiscale,
     compute_cell_info_tiled,
     extract_labels_tile_lazy,
+    extract_labels_tile_with_occupancy,
 )
+from squidpy.experimental.tl._seam import (
+    DEFAULT_ALPHA,
+    DEFAULT_EDGE_LENGTH_RATIO,
+    DEFAULT_GAP_SELECTIVITY_MAX,
+    DEFAULT_PROBE_RATIO,
+    SeamScale,
+    cell_flat_edges,
+    flag_cells_on_seams,
+    gap_channel,
+    resolve_seam_scale,
+    seam_params,
+)
+from squidpy.experimental.tl._seam import detect_seams as _detect_seam_bands
 from squidpy.experimental.utils._labels import resolve_labels_array
 
 __all__ = ["calculate_tiling_qc"]
@@ -288,13 +302,25 @@ def _score_tile(
     min_area: int = 20,
     downsample: int = 1,
     max_contour_points: int = 500,
-) -> pd.DataFrame:
+    *,
+    origin: tuple[int, int] = (0, 0),
+    seam_scale: SeamScale | None = None,
+    probe_occupancy: np.ndarray | None = None,
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
     """Compute tiling QC metrics for all cells in a numpy label tile.
 
     Parameters
     ----------
     tile_labels
         ``(H, W)`` label array (background = 0, owned cells only).
+    origin
+        Global ``(y, x)`` offset of the tile crop, used to place seam edges.
+    seam_scale
+        Resolved seam thresholds.  ``None`` skips seam-edge collection entirely.
+    probe_occupancy
+        ``(H, W)`` boolean occupancy of the same crop *before* non-owned cells were
+        masked out.  Required alongside ``seam_scale``: seam-gap probing must see
+        neighbours owned by adjacent tiles, or every tile border looks like a seam.
     distance_tol
         Perpendicular distance tolerance for collinearity (pixels).
     min_area
@@ -309,13 +335,18 @@ def _score_tile(
     Returns
     -------
     DataFrame with columns ``max_straight_edge_ratio``,
-    ``cardinal_alignment_score``, ``cut_score``, indexed by cell label.
+    ``cardinal_alignment_score``, ``cut_score``, indexed by cell label, and the
+    list of cardinal flat edges collected for seam detection (empty when
+    ``seam_scale`` is ``None``).
     """
     regions = regionprops(tile_labels)
     if not regions:
-        return pd.DataFrame(columns=_TILE_SCORE_COLUMNS, dtype=float)
+        return pd.DataFrame(columns=_TILE_SCORE_COLUMNS, dtype=float), []
+    if seam_scale is not None and probe_occupancy is None:
+        raise ValueError("seam_scale requires probe_occupancy (the unmasked crop occupancy).")
 
     rows: dict[int, dict[str, float]] = {}
+    edges: list[dict[str, Any]] = []
 
     for region in regions:
         lid = region.label
@@ -348,8 +379,22 @@ def _score_tile(
             "cardinal_alignment_score": cas,
             "cut_score": cs,
         }
+        if seam_scale is not None:
+            # All cardinal flat boundary runs of this cell (full-resolution mask/tile, so
+            # independent of `downsample`).  Seam detection + flagging happen globally later.
+            for e in cell_flat_edges(
+                region.image,
+                occupancy=probe_occupancy,
+                bbox=region.bbox,
+                origin=origin,
+                min_len=seam_scale.min_len,
+                flat_tol=seam_scale.flat_tol,
+                probe_depth=seam_scale.probe_depth,
+            ):
+                e["cell_id"] = lid
+                edges.append(e)
 
-    return pd.DataFrame.from_dict(rows, orient="index")
+    return pd.DataFrame.from_dict(rows, orient="index"), edges
 
 
 # Centroid computation (shared logic with _feature.py)
@@ -403,6 +448,11 @@ def calculate_tiling_qc(
     distance_tol: float = 0.75,
     min_area: int = 20,
     max_contour_points: int = 500,
+    detect_seams: bool = True,
+    seam_alpha: float = DEFAULT_ALPHA,
+    seam_edge_length_ratio: float = DEFAULT_EDGE_LENGTH_RATIO,
+    seam_probe_ratio: float = DEFAULT_PROBE_RATIO,
+    seam_gap_selectivity_max: float = DEFAULT_GAP_SELECTIVITY_MAX,
 ) -> ad.AnnData | None:
     """Score cells for tile-boundary segmentation artifacts.
 
@@ -474,6 +524,32 @@ def calculate_tiling_qc(
     max_contour_points
         Cap on contour resolution; longer contours are arc-length-resampled
         before the O(n^2) collinearity scan.
+    detect_seams
+        If ``True``, also run emergent-seam detection: locate the
+        FOV seam grid from the collinear alignment of many cells' straight
+        cut-edges (no FOV size or tile overlap required) and flag cells whose
+        edge lies on a seam as ``is_seam_cut``.  Unlike the MAD-based
+        ``is_outlier`` gate, this stays reliable in dense tissue, tolerates a
+        wide inter-FOV gap, and works when a cut leaves only one segmentable
+        half.  The detected seams are recorded in ``.uns["tiling_qc"]["seams"]``.
+        Required by :func:`~squidpy.experimental.tl.assign_stitch_groups`.
+    seam_alpha
+        Significance level for keeping a seam-histogram peak, Bonferroni-corrected
+        over the bins.  A peak is a seam when its aligned-edge count is too large
+        to come from edges scattered uniformly along the axis.  Must be in (0, 1].
+        Ignored when ``detect_seams=False``.
+    seam_edge_length_ratio
+        Minimum length of a cardinal flat edge, as a fraction of the median cell
+        equivalent diameter.  Lower values raise recall at the cost of precision.
+        Ignored when ``detect_seams=False``.
+    seam_probe_ratio
+        How far to probe for background beyond an edge, as a fraction of the
+        median cell equivalent diameter.  Ignored when ``detect_seams=False``.
+    seam_gap_selectivity_max
+        Use only edges facing a wide gap while at most this fraction of edges
+        passes the data-derived gap split; above it (sparse tissue, where most
+        edges face open background) all edges vote.  Must be in [0, 1].
+        Ignored when ``detect_seams=False``.
 
     Returns
     -------
@@ -494,6 +570,14 @@ def calculate_tiling_qc(
     - ``nhood_outlier_fraction``: fraction of ``n_neighbors`` nearest
       neighbors that are smoothed-score outliers (MAD-based).  Bounded
       [0, 1]; high values trace the tile grid.
+
+    When ``detect_seams=True`` two more columns are added:
+
+    - ``is_seam_cut``: boolean, ``True`` for cells whose straight cardinal
+      edge lies on (and faces) a detected FOV seam.  Recommended over
+      ``is_outlier`` for dense tissue, wide gaps and single-sided cuts.
+    - ``seam_dist``: distance (px) from the cell's edge to its seam-band
+      centre; ``NaN`` for cells that are not seam cuts.
 
     Notes
     -----
@@ -525,6 +609,19 @@ def calculate_tiling_qc(
     assert_positive(min_area, name="min_area")
     if max_contour_points < 3:  # the floor is 3, not 1, so no helper fits
         raise ValueError(f"`max_contour_points` must be >= 3 (collinearity needs 3 points), got {max_contour_points}.")
+    seam_params_resolved: dict[str, float] | None = None
+    if detect_seams:
+        assert_positive(seam_alpha, name="seam_alpha")
+        assert_in_range(seam_alpha, 0.0, 1.0, name="seam_alpha")
+        assert_positive(seam_edge_length_ratio, name="seam_edge_length_ratio")
+        assert_positive(seam_probe_ratio, name="seam_probe_ratio")
+        assert_in_range(seam_gap_selectivity_max, 0.0, 1.0, name="seam_gap_selectivity_max")
+        seam_params_resolved = seam_params(
+            edge_length_ratio=seam_edge_length_ratio,
+            probe_ratio=seam_probe_ratio,
+            gap_selectivity_max=seam_gap_selectivity_max,
+            alpha=seam_alpha,
+        )
 
     labels_da = resolve_labels_array(sdata, labels_key=labels_key, scale=scale)
 
@@ -540,20 +637,36 @@ def calculate_tiling_qc(
         f"Tiling QC: {len(specs)} tiles ({tile_size}x{tile_size}, margin={overlap_margin}, downsample={downsample}x)."
     )
 
+    # Data length scale D (median cell equivalent diameter) -> resolves every seam threshold to
+    # pixels once, so detection and the stitcher's edge extraction cannot disagree.
+    seam_diameter: float | None = None
+    seam_scale: SeamScale | None = None
+    if seam_params_resolved is not None:
+        sizes = np.array([np.sqrt(ci.bbox_h * ci.bbox_w) for ci in cell_info.values()], dtype=float)
+        seam_diameter = float(np.median(sizes)) if sizes.size else 1.0
+        seam_scale = resolve_seam_scale(seam_params_resolved, seam_diameter)
+
     def _process_one(spec):
-        tile_lbl = extract_labels_tile_lazy(labels_da, spec)
+        if seam_scale is None:
+            tile_lbl, occupancy = extract_labels_tile_lazy(labels_da, spec), None
+        else:
+            tile_lbl, occupancy = extract_labels_tile_with_occupancy(labels_da, spec)
         return _score_tile(
             tile_lbl,
             distance_tol=distance_tol,
             min_area=min_area,
             downsample=downsample,
             max_contour_points=max_contour_points,
+            origin=(spec.crop[0], spec.crop[1]),
+            seam_scale=seam_scale,
+            probe_occupancy=occupancy,
         )
 
     # `_score_tile` is numba `nogil`, so threads scale (no process/pickle cost).
     results = _run_tiled(specs, _process_one, n_jobs=n_jobs, kind="threads", desc="tiles")
 
-    tile_dfs = [df for df in results if not df.empty]
+    tile_dfs = [df for df, _edges in results if not df.empty]
+    all_edges = [e for _df, edges in results for e in edges]
 
     if not tile_dfs:
         raise ValueError("No cells scored - labels may be empty or all below min_area.")
@@ -616,6 +729,36 @@ def calculate_tiling_qc(
         neighbor_outlier_frac = combined["is_outlier"].values[neighbor_idx].mean(axis=1)
         combined["nhood_outlier_fraction"] = neighbor_outlier_frac
 
+    # --- Emergent-seam cut-cell detection (FOV-size-agnostic, single-sided-friendly) ---
+    # Two stages: (1) locate the seam grid from aligned edges (a consensus over many cells;
+    # a lone straight membrane between two touching cells is off-grid and ignored); (2) flag
+    # any cell with a cardinal edge on a detected seam -- the gap is no longer required, so
+    # partial-edge and two-sided close-gap cuts are caught.  Every threshold derives from the
+    # data: lengths from `seam_diameter`, the gap split and its channel choice from the observed
+    # gap distribution, and peak height from a Poisson null (note: not the `scale` argument).
+    seams_uns: dict[str, list[dict[str, float]]] = {"v": [], "h": []}
+    seam_gap_threshold: float | None = None
+    seam_gap_selectivity: float | None = None
+    if seam_scale is not None:
+        # One pass over the edge gaps: the channel decision is also the `.uns` diagnostic.
+        channel = gap_channel(all_edges, gap_selectivity_max=seam_scale.gap_selectivity_max)
+        gap_thresh, selectivity, _use_wide = channel
+        seam_gap_threshold = float(gap_thresh) if np.isfinite(gap_thresh) else None
+        seam_gap_selectivity = float(selectivity)
+        seams = _detect_seam_bands(all_edges, W, H, seam_scale, channel)  # stage 1
+        edges_by_cell: dict[int, list[dict[str, Any]]] = {}
+        for e in all_edges:
+            edges_by_cell.setdefault(e["cell_id"], []).append(e)
+        flagged = flag_cells_on_seams(edges_by_cell, seams, seam_scale)  # stage 2
+        # `is_seam_cut` is by definition "has a seam distance", so derive it rather than
+        # building two parallel columns that have to stay in sync.
+        combined["seam_dist"] = combined.index.map(flagged).astype(float)
+        combined["is_seam_cut"] = combined["seam_dist"].notna()
+        seams_uns = {
+            axis: [{"coord": c, "half_width": h, "n_edges": int(k)} for c, h, k in bands]
+            for axis, bands in seams.items()
+        }
+
     adata = ad.AnnData(
         X=np.empty((n_cells, 0), dtype=np.float32),
     )
@@ -652,6 +795,16 @@ def calculate_tiling_qc(
         "distance_tol": distance_tol,
         "min_area": min_area,
         "max_contour_points": max_contour_points,
+        "detect_seams": bool(detect_seams),
+        # All ten seam values (public knobs + module constants), so assign_stitch_groups
+        # extracts cut edges with exactly the thresholds the cells were flagged with.
+        "seam_params": seam_params_resolved,
+        "seams": seams_uns,
+        # Data length scale needed by assign_stitch_groups' seam-aware edge extraction.
+        "seam_diameter": seam_diameter,
+        # Diagnostics: where the gap split landed and whether it was selective enough to use.
+        "seam_gap_threshold": seam_gap_threshold,
+        "seam_gap_selectivity": seam_gap_selectivity,
     }
 
     if inplace:
