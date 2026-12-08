@@ -181,6 +181,7 @@ def compute_cell_info_tiled(
 def build_tile_specs(
     grid_shape: tuple[int, int],
     cell_info: dict[int, CellInfo],
+    *,
     tile_size: int = 2048,
     overlap_margin: int | Literal["auto"] = "auto",
     pad: int = 1,
