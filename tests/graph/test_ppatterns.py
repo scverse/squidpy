@@ -301,3 +301,16 @@ def test_spatial_autocorr_far_tail_and_degenerate_null(mode: str, stat: str):
     np.testing.assert_allclose(df.loc["smooth", "pval_norm"], stats.norm.sf(z), rtol=1e-6)
     assert df.loc["solo", "var_sim"] == 0
     assert np.isnan(df.loc["solo", "pval_z_sim"])
+
+
+@pytest.mark.parametrize("n_perms", [None, 20])
+def test_spatial_autocorr_constant_feature(dummy_adata: AnnData, n_perms: int | None):
+    """A constant feature warns and gets NaN p-values, and the correction of the others leaves it out."""
+    dummy_adata.X[:, 0] = 1.0
+    const = dummy_adata.var_names[0]
+    with pytest.warns(UserWarning, match=r"^1 variables were constant or contain NaN"):
+        df = spatial_autocorr(dummy_adata, n_perms=n_perms, rng=0, copy=True)
+
+    pval_cols = [c for c in df.columns if "pval" in c]
+    assert df.loc[const, ["I", *pval_cols]].isna().all()
+    assert df.drop(index=const)[pval_cols].notna().all().all()

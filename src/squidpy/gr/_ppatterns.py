@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import Any, Literal
@@ -20,7 +21,7 @@ from sklearn.preprocessing import normalize
 from spatialdata import SpatialData
 from statsmodels.stats.multitest import multipletests
 
-from squidpy._compat import old_positionals
+from squidpy._compat import SKIP_OWN_FRAMES, old_positionals
 from squidpy._constants._pkg_constants import Key
 from squidpy._docs import d, inject_docs
 from squidpy._utils import (
@@ -184,6 +185,9 @@ def spatial_autocorr(
         - `'pval_sim'` - p-value based on permutations.
         - `'var_sim'` - variance of `'score'` from permutations.
 
+    Features that are constant or contain NaN get NaN statistics and p-values, with a warning,
+    and the correction of the p-values leaves them out.
+
     Otherwise, modifies the ``adata`` with the following key:
 
         - :attr:`anndata.AnnData.uns` ``['moranI']`` - the above mentioned dataframe, if ``mode = 'moran'``.
@@ -264,6 +268,12 @@ def spatial_autocorr(
             g, vals, n_perms=n_perms or 0, rng=rng, working_memory=working_memory, progress=progress
         )
     score = res.statistic
+    if n_undefined := int(np.isnan(score).sum()):
+        warnings.warn(
+            f"{n_undefined} variables were constant or contain NaN, will return nan for these.",
+            UserWarning,
+            skip_file_prefixes=SKIP_OWN_FRAMES,
+        )
 
     # a constant feature has a NaN score; one whose permutations all score alike has `var_sim == 0`
     with np.errstate(divide="ignore", invalid="ignore"):
