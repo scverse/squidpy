@@ -1,7 +1,7 @@
 [![PyPI](https://img.shields.io/pypi/v/squidpy.svg)](https://pypi.org/project/squidpy/)
 [![Downloads](https://pepy.tech/badge/squidpy)](https://pepy.tech/project/squidpy)
 [![CI](https://img.shields.io/github/actions/workflow/status/scverse/squidpy/test.yml?branch=main)](https://github.com/scverse/squidpy/actions)
-[![Docs](https://img.shields.io/readthedocs/squidpy)](https://squidpy.readthedocs.io/en/stable/)
+[![Docs](https://img.shields.io/readthedocs/squidpy)](https://squidpy.scverse.org/)
 [![Coverage](https://codecov.io/gh/scverse/squidpy/branch/main/graph/badge.svg)](https://codecov.io/gh/scverse/squidpy)
 [![Discourse](https://img.shields.io/discourse/posts?color=yellow&logo=discourse&server=https%3A%2F%2Fdiscourse.scverse.org)](https://discourse.scverse.org/)
 [![Zulip](https://img.shields.io/badge/zulip-join_chat-%2367b08f.svg)](https://scverse.zulipchat.com)
@@ -9,10 +9,15 @@
 # Squidpy - Spatial Single Cell Analysis in Python
 
 **Squidpy** is a tool for the analysis and visualization of spatial molecular data.
-It builds on top of [scanpy](https://scanpy.readthedocs.io/en/stable/) and [anndata](https://anndata.readthedocs.io/en/stable/), from which it inherits modularity and scalability.
+It builds on top of [scanpy](https://scanpy.scverse.org/) and [anndata](https://anndata.scverse.org/), from which it inherits modularity and scalability.
 It provides analysis tools that leverage the spatial coordinates of the data, as well as tissue images if available.
 
-[![Squidpy title figure](https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.png)](https://doi.org/10.1038/s41592-021-01358-2)
+```{figure} _static/img/figure1.svg
+:alt: Squidpy title figure
+:class: dark-light
+:target: https://doi.org/10.1038/s41592-021-01358-2
+```
+
 ```{warning}
 🚨🚨🚨 **Warning!** 🚨🚨🚨
 
@@ -26,9 +31,9 @@ If you are new to SpatialData, we invite you to take a look at the [spatialdata 
 ```
 
 [napari-spatialdata]: https://github.com/scverse/napari-spatialdata
-[documentation and examples]: https://spatialdata.scverse.org/projects/napari/en/latest/index.html
-[napari-spatialdata tutorial]: https://spatialdata.scverse.org/projects/napari/en/latest/notebooks/spatialdata.html
-[spatialdata tutorials]: https://spatialdata.scverse.org/en/latest/tutorials/notebooks/notebooks.html
+[documentation and examples]: https://spatialdata.scverse.org/projects/napari/page/index.html
+[napari-spatialdata tutorial]: https://spatialdata.scverse.org/projects/napari/page/notebooks/spatialdata.html
+[spatialdata tutorials]: https://spatialdata.scverse.org/page/tutorials/notebooks/notebooks.html
 
 ## Manuscript
 

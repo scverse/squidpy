@@ -55,8 +55,6 @@ myst_heading_anchors = 2
 # This pattern also affects html_static_path and html_extra_path.
 exclude_patterns = [
     *DEFAULTS.exclude_patterns,
-    "notebooks/README.rst",
-    "notebooks/CONTRIBUTING.rst",
     "release/changelog/*",
     "build",
 ]
@@ -139,7 +137,7 @@ linkcheck_ignore = [
     "https://doi.org/10.1126/science.aau5324",
     "https://doi.org/10.1093/bioinformatics/btab164",
     "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2716260/",
-    "https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.png",
+    "https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.svg",
 ]
 
 # Add any paths that contain custom static files (such as style sheets) here,
