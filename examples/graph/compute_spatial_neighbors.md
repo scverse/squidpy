@@ -1,7 +1,6 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/graph/compute_spatial_neighbors.html
 
-Building spatial neighbors graph
-================================
+# Building spatial neighbors graph
 
 This example shows how to compute a spatial neighbors graph.
 
@@ -27,15 +26,15 @@ adata
 
 ```text
 AnnData object with n_obs × n_vars = 2800 × 16562
-    obs: 'in_tissue', 'array_row', 'array_col', 'n_genes_by_counts', 'log1p_n_genes_by_counts', 'total_counts', 'log1p_total_counts', 'pct_counts_in_top_50_genes', 'pct_counts_in_top_100_genes', 'pct_counts_in_top_200_genes', 'pct_counts_in_top_500_genes', 'total_counts_MT', 'log1p_total_counts_MT', 'pct_counts_MT', 'n_counts', 'leiden', 'cluster'
-    var: 'gene_ids', 'feature_types', 'genome', 'MT', 'n_cells_by_counts', 'mean_counts', 'log1p_mean_counts', 'pct_dropout_by_counts', 'total_counts', 'log1p_total_counts', 'n_cells', 'highly_variable', 'highly_variable_rank', 'means', 'variances', 'variances_norm'
+    obs: 'in_tissue', 'array_row', 'array_col', 'n_genes_by_counts', 'log1p_n_genes_by_counts', 'total_counts', 'log1p_total_counts', 'pct_counts_in_top_50_genes', 'pct_counts_in_top_100_genes', 'pct_
+    var: 'gene_ids', 'feature_types', 'genome', 'MT', 'n_cells_by_counts', 'mean_counts', 'log1p_mean_counts', 'pct_dropout_by_counts', 'total_counts', 'log1p_total_counts', 'n_cells', 'highly_variabl
     uns: 'cluster_colors', 'hvg', 'leiden', 'leiden_colors', 'neighbors', 'pca', 'spatial', 'umap'
     obsm: 'X_pca', 'X_umap', 'spatial'
     varm: 'PCs'
     obsp: 'connectivities', 'distances'
 ```
 
-We use {func}`squidpy.gr.spatial_neighbors` for this. The function expects
+We use `squidpy.gr.spatial_neighbors` for this. The function expects
 `coord_type = 'visium'` by default. We set this parameter here
 explicitly for clarity. `n_rings` should be used only for Visium
 datasets. It specifies for each spot how many hexagonal rings of spots
@@ -72,7 +71,7 @@ adata.obsp["spatial_distances"]
 ```
 
 We can visualize the neighbors of a point to better visualize what
-[n\_rings]{.title-ref} mean:
+`n_rings` mean:
 
 ```python
 _, idx = adata.obsp["spatial_connectivities"][420, :].nonzero()
@@ -119,10 +118,6 @@ sq.pl.spatial_scatter(
 )
 ```
 
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in {attr}`adata.uns['spatial']`
-```
-
 We use the same function for this with `coord_type = 'generic'` and
 `delaunay = True`. You can appreciate that the neighbor graph is
 slightly different than before.
@@ -138,10 +133,6 @@ sq.pl.spatial_scatter(
     connectivity_key="spatial_connectivities",
     size=100,
 )
-```
-
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in {attr}`adata.uns['spatial']`
 ```
 
 In order to get all spots within a specified radius (in units of the

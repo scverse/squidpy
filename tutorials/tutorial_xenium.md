@@ -56,8 +56,7 @@ SpatialData object with:
 └── Tables
       └── 'table': AnnData (161000, 480)
 with coordinate systems:
-▸ 'global', with elements:
-        morphology_focus (Images), cell_labels (Labels), nucleus_labels (Labels), transcripts (Points), cell_boundaries (Shapes), cell_circles (Shapes), nucleus_boundaries (Shapes)
+...
 ```
 
 For the analysis we use the `anndata.AnnData` object, which contains the count matrix, cell and gene annotations. It is stored in the `spatialdata.tables` layer.
@@ -69,7 +68,7 @@ adata
 
 ```text
 AnnData object with n_obs × n_vars = 161000 × 480
-    obs: 'cell_id', 'transcript_counts', 'control_probe_counts', 'control_codeword_counts', 'unassigned_codeword_counts', 'deprecated_codeword_counts', 'total_counts', 'cell_area', 'nucleus_area', 'region', 'z_level', 'nucleus_count', 'cell_labels'
+    obs: 'cell_id', 'transcript_counts', 'control_probe_counts', 'control_codeword_counts', 'unassigned_codeword_counts', 'deprecated_codeword_counts', 'total_counts', 'cell_area', 'nucleus_area', 're
     var: 'gene_ids', 'feature_types', 'genome'
     uns: 'spatialdata_attrs'
     obsm: 'spatial'
@@ -80,26 +79,18 @@ adata.obs
 ```
 
 ```text
-           cell_id  transcript_counts  control_probe_counts  \
-0       aaaakjjo-1                 74                     0   
-1       aaaaoeme-1                 55                     0   
-2       aaaaofcm-1                188                     0   
-3       aaabeahl-1                125                     0   
-4       aaabkjgc-1                 56                     0   
-...            ...                ...                   ...   
-160995  oimkckeg-1                 55                     0   
-160996  oimkjcem-1                134                     0   
-160997  oimklafm-1                 84                     0   
-160998  oimkmnpi-1                 61                     0   
-160999  oimknppn-1                 91                     0   
-
-        control_codeword_counts  unassigned_codeword_counts  \
-0                             0                           0   
-1                             0                           0   
-2                             0                           0   
-3                             0                           0   
-4                             0                           0   
-...                         ...                         ...   
+           cell_id  transcript_counts  control_probe_counts
+0       aaaakjjo-1                 74                     0
+1       aaaaoeme-1                 55                     0
+2       aaaaofcm-1                188                     0
+3       aaabeahl-1                125                     0
+4       aaabkjgc-1                 56                     0
+...            ...                ...                   ...
+160995  oimkckeg-1                 55                     0
+160996  oimkjcem-1                134                     0
+160997  oimklafm-1                 84                     0
+160998  oimkmnpi-1                 61                     0
+160999  oimknppn-1                 91                     0
 ...
 ```
 
@@ -314,14 +305,6 @@ sq.pl.spatial_scatter(
 )
 ```
 
-```text
-WARNING: `n_splits` was automatically set to `39` to prevent `79670x79670` distance matrix from being created
-```
-
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in `adata.uns['spatial']`
-```
-
 ### Neighbors enrichment analysis
 
 This example shows how to run the neighbors enrichment analysis routine.
@@ -348,10 +331,6 @@ sq.pl.nhood_enrichment(
 sq.pl.spatial_scatter(adata_subsample, color="leiden", shape=None, size=2, ax=ax[1])
 ```
 
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in `adata.uns['spatial']`
-```
-
 ### Compute Moran's I score
 
 This example shows how to compute the Moran’s I global spatial auto-correlation statistics.
@@ -372,26 +351,17 @@ adata_subsample.uns["moranI"].head(10)
 ```
 
 ```text
-              I  pval_norm  var_norm  pval_z_sim  pval_sim   var_sim  \
-AREG   0.695981        0.0  0.000004         0.0  0.009901  0.000009   
-MET    0.683335        0.0  0.000004         0.0  0.009901  0.000010   
-ANXA1  0.666874        0.0  0.000004         0.0  0.009901  0.000009   
-EPCAM  0.633024        0.0  0.000004         0.0  0.009901  0.000007   
-DMBT1  0.587696        0.0  0.000004         0.0  0.009901  0.000009   
-IGKC   0.549282        0.0  0.000004         0.0  0.009901  0.000006   
-IGHG1  0.518234        0.0  0.000004         0.0  0.009901  0.000006   
-IDO1   0.496409        0.0  0.000004         0.0  0.009901  0.000006   
-SPARC  0.445792        0.0  0.000004         0.0  0.009901  0.000005   
-APOE   0.437499        0.0  0.000004         0.0  0.009901  0.000008   
-
-       pval_norm_fdr_bh  pval_z_sim_fdr_bh  pval_sim_fdr_bh  
-AREG                0.0                0.0         0.009984  
-MET                 0.0                0.0         0.009984  
-ANXA1               0.0                0.0         0.009984  
-EPCAM               0.0                0.0         0.009984  
-DMBT1               0.0                0.0         0.009984  
-IGKC                0.0                0.0         0.009984  
-IGHG1               0.0                0.0         0.009984  
+              I  pval_norm  var_norm  pval_z_sim  pval_sim   var_sim
+AREG   0.695981        0.0  0.000004         0.0  0.009901  0.000009
+MET    0.683335        0.0  0.000004         0.0  0.009901  0.000010
+ANXA1  0.666874        0.0  0.000004         0.0  0.009901  0.000009
+EPCAM  0.633024        0.0  0.000004         0.0  0.009901  0.000007
+DMBT1  0.587696        0.0  0.000004         0.0  0.009901  0.000009
+IGKC   0.549282        0.0  0.000004         0.0  0.009901  0.000006
+IGHG1  0.518234        0.0  0.000004         0.0  0.009901  0.000006
+IDO1   0.496409        0.0  0.000004         0.0  0.009901  0.000006
+SPARC  0.445792        0.0  0.000004         0.0  0.009901  0.000005
+APOE   0.437499        0.0  0.000004         0.0  0.009901  0.000008
 ...
 ```
 
@@ -441,5 +411,3 @@ Interactive(sdata)
 ```
 
 Here we visualize AREG expression across all cells:
-
-![title](napari_screenshots/Xenium_tutorial_napari_viewer.png)

@@ -7,18 +7,16 @@ This example shows how to compute centrality scores, given a spatial graph and c
 The scores calculated are closeness centrality, degree centrality and clustering coefficient with the
 following properties:
 
-    - closeness centrality - measure of how close the group is to other nodes.
-    - clustering coefficient - measure of the degree to which nodes cluster together.
-    - degree centrality - fraction of non-group members connected to group members.
+- closeness centrality - measure of how close the group is to other nodes.
+- clustering coefficient - measure of the degree to which nodes cluster together.
+- degree centrality - fraction of non-group members connected to group members.
 
 All scores are descriptive statistics of the spatial graph.
 
-:::{seealso}
+See also:
 
-    See {doc}`compute_spatial_neighbors` for general usage of
-    {func}`squidpy.gr.spatial_neighbors`.
-
-:::
+See `compute_spatial_neighbors` for general usage of
+`squidpy.gr.spatial_neighbors`.
 
 ```python
 import squidpy as sq
@@ -34,21 +32,21 @@ AnnData object with n_obs × n_vars = 4668 × 34
     obsm: 'spatial'
 ```
 
-This dataset contains cell type annotations in {attr}`anndata.AnnData.obs`, which are used for calculation of
+This dataset contains cell type annotations in `anndata.AnnData.obs`, which are used for calculation of
 centrality scores. First, we need to compute a connectivity matrix from spatial coordinates. We can use
-{func}`squidpy.gr.spatial_neighbors` for this purpose.
+`squidpy.gr.spatial_neighbors` for this purpose.
 
 ```python
 sq.gr.spatial_neighbors(adata)
 ```
 
-Centrality scores are calculated with {func}`squidpy.gr.centrality_scores`.
+Centrality scores are calculated with `squidpy.gr.centrality_scores`.
 
 ```python
 sq.gr.centrality_scores(adata, "cell type")
 ```
 
-And visualize results with {func}`squidpy.pl.centrality_scores`.
+And visualize results with `squidpy.pl.centrality_scores`.
 
 ```python
 sq.pl.centrality_scores(adata, "cell type")

@@ -2,6 +2,8 @@
 
 > Spatial single-cell analysis in Python, part of scverse. Full documentation: https://squidpy.scverse.org/en/stable/
 
+Most `sq.gr` functions need a spatial graph from `sq.gr.spatial_neighbors` first, and write their results to `adata.uns` or `adata.obsp`. Most have a plot of the same name in `sq.pl`, e.g. `sq.pl.nhood_enrichment`.
+
 ## Tutorials
 
 - [Analyze 4i data](https://scverse.org/squidpy/tutorials/tutorial_fouri.md): Spatial analysis of single-cell 4i (iterative indirect immunofluorescence imaging) data from `sq.datasets.four_i()`. Builds a spatial neighbors graph and computes neighborhood enrichment, the cluster interaction matrix and Moran's I with `sq.gr.nhood_enrichment`, `sq.gr.interaction_matrix` and `sq.gr.spatial_autocorr`.
@@ -20,7 +22,7 @@
 - [Compute co-occurrence probability](https://scverse.org/squidpy/examples/graph/compute_co_occurrence.md): Computes the co-occurrence probability of cell type pairs across increasing distances with `sq.gr.co_occurrence`, and plots it with `sq.pl.co_occurrence`.
 - [Compute interaction matrix](https://scverse.org/squidpy/examples/graph/compute_interaction_matrix.md): Counts the spatial graph edges shared between each pair of cell types with `sq.gr.interaction_matrix`, and plots the matrix with `sq.pl.interaction_matrix`.
 - [Receptor-ligand analysis](https://scverse.org/squidpy/examples/graph/compute_ligrec.md): Runs a permutation-based ligand-receptor analysis between clusters (a fast reimplementation of CellPhoneDB that uses Omnipath interactions) with `sq.gr.ligrec`, and plots significant pairs with `sq.pl.ligrec`.
-- [Compute Moran\'s I score](https://scverse.org/squidpy/examples/graph/compute_moran.md): Finds spatially variable genes with Moran's I global spatial autocorrelation via `sq.gr.spatial_autocorr`, and plots the top genes in tissue coordinates.
+- [Compute Moran's I score](https://scverse.org/squidpy/examples/graph/compute_moran.md): Finds spatially variable genes with Moran's I global spatial autocorrelation via `sq.gr.spatial_autocorr`, and plots the top genes in tissue coordinates.
 - [Neighbors enrichment analysis](https://scverse.org/squidpy/examples/graph/compute_nhood_enrichment.md): Tests whether cell types are neighbors more or less often than expected by chance, with permutation z-scores from `sq.gr.nhood_enrichment`, and plots them with `sq.pl.nhood_enrichment`.
 - [Compute Ripley's statistics](https://scverse.org/squidpy/examples/graph/compute_ripley.md): Computes Ripley's L to test whether cell types are clustered, dispersed or random at increasing distances with `sq.gr.ripley`, and plots it with `sq.pl.ripley`.
 - [Compute Sepal score](https://scverse.org/squidpy/examples/graph/compute_sepal.md): Finds spatially variable genes with the Sepal score, which simulates diffusion on the spatial graph, via `sq.gr.sepal`.

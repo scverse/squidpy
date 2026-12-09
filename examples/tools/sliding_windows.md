@@ -2,8 +2,8 @@
 
 # Analyse your spatial data using sliding windows
 
-This example shows how to use {func}`squidpy.tl.sliding_window` to divide the 
-obs of an {class}`anndata.AnnData` object into adjecent, potentially overlapping,
+This example shows how to use `squidpy.tl.sliding_window` to divide the 
+obs of an `anndata.AnnData` object into adjecent, potentially overlapping,
 windows.
 
 ```python
@@ -18,34 +18,26 @@ First, let's download the MIBI-TOF dataset.
 adata = sq.datasets.mibitof()
 ```
 
-This data set contains a cell type annotation in {attr}`anndata.AnnData.obs`\ `["Cluster"]`
-and a slide annotation in {attr}`anndata.AnnData.obs`\ `["library_id"]`
+This data set contains a cell type annotation in `anndata.AnnData.obs`\ `["Cluster"]`
+and a slide annotation in `anndata.AnnData.obs`\ `["library_id"]`
 
 ```python
 adata.obs
 ```
 
 ```text
-         row_num  point  cell_id       X1  center_rowcoord  center_colcoord  \
-3034-0      3086     23        2  60316.0            269.0              7.0   
-3035-0      3087     23        3  60317.0            294.0              6.0   
-3036-0      3088     23        4  60318.0            338.0              4.0   
-3037-0      3089     23        6  60320.0            372.0              6.0   
-3038-0      3090     23        8  60322.0            417.0              5.0   
-...          ...    ...      ...      ...              ...              ...   
-47342-2    48953     16     1103   2779.0            143.0           1016.0   
-47343-2    48954     16     1104   2780.0            814.0           1017.0   
-47344-2    48955     16     1105   2781.0            874.0           1018.0   
-47345-2    48956     16     1106   2782.0            257.0           1019.0   
-47346-2    48957     16     1107   2783.0            533.0           1019.0   
-
-         cell_size   category donor        Cluster batch library_id  
-3034-0       408.0  carcinoma  21d7     Epithelial     0    point23  
-3035-0       408.0  carcinoma  21d7     Epithelial     0    point23  
-3036-0       304.0  carcinoma  21d7      Imm_other     0    point23  
-3037-0       219.0  carcinoma  21d7  Myeloid_CD11c     0    point23  
-3038-0       303.0  carcinoma  21d7  Myeloid_CD11c     0    point23  
-...            ...        ...   ...            ...   ...        ...  
+         row_num  point  cell_id       X1  center_rowcoord  center_colcoord
+3034-0      3086     23        2  60316.0            269.0              7.0
+3035-0      3087     23        3  60317.0            294.0              6.0
+3036-0      3088     23        4  60318.0            338.0              4.0
+3037-0      3089     23        6  60320.0            372.0              6.0
+3038-0      3090     23        8  60322.0            417.0              5.0
+...          ...    ...      ...      ...              ...              ...
+47342-2    48953     16     1103   2779.0            143.0           1016.0
+47343-2    48954     16     1104   2780.0            814.0           1017.0
+47344-2    48955     16     1105   2781.0            874.0           1018.0
+47345-2    48956     16     1106   2782.0            257.0           1019.0
+47346-2    48957     16     1107   2783.0            533.0           1019.0
 ...
 ```
 
@@ -83,7 +75,7 @@ Name: sliding_window_assignment, Length: 3309, dtype: category
 Categories (48, object): ['point23_window_0' < 'point8_window_0' < 'point16_window_0' < 'point23_window_1' ... 'point16_window_14' < 'point23_window_15' < 'point8_window_15' < 'point16_window_15']
 ```
 
-We see that each observation has been assigned to a window, which is defined by the `sliding_window_assignment` column. We can visualise this using {func}`squidpy.pl.spatial_scatter`.
+We see that each observation has been assigned to a window, which is defined by the `sliding_window_assignment` column. We can visualise this using `squidpy.pl.spatial_scatter`.
 
 ```python
 sq.pl.spatial_scatter(adata, color="sliding_window_assignment", library_key="library_id", figsize=(10, 10))
@@ -115,7 +107,7 @@ sq.tl.sliding_window(
 )
 ```
 
-When now inspecting the {attr}`anndata.AnnData.obs`, we see that several columns have been added, each indicating whether an observation is a member of a specific window, stratified by `library_key`.
+When now inspecting the `anndata.AnnData.obs`, we see that several columns have been added, each indicating whether an observation is a member of a specific window, stratified by `library_key`.
 
 Due to the overlapping assignments, we now have more "true" assignments than observations. This is because each observation can be a member of multiple windows.
 
@@ -186,7 +178,7 @@ sq.pl.spatial_scatter(
 plt.tight_layout()
 ```
 
-If desired, in-place modifications can be avoided by using `copy=True`. This then returns a {class}`pandas.DataFrame` with the assignments.
+If desired, in-place modifications can be avoided by using `copy=True`. This then returns a `pandas.DataFrame` with the assignments.
 
 ```python
 adata = sq.datasets.mibitof()  # fresh copy
@@ -204,26 +196,18 @@ assignment
 ```
 
 ```text
-         sliding_window_assignment_point23_window_0  \
-3034-0                                         True   
-3035-0                                         True   
-3036-0                                        False   
-3037-0                                        False   
-3038-0                                        False   
-...                                             ...   
-47342-2                                       False   
-47343-2                                       False   
-47344-2                                       False   
-47345-2                                       False   
-47346-2                                       False   
-
-         sliding_window_assignment_point23_window_1  \
-3034-0                                        False   
-3035-0                                         True   
-3036-0                                         True   
-3037-0                                         True   
-3038-0                                         True   
-...                                             ...   
+         sliding_window_assignment_point23_window_0
+3034-0                                         True
+3035-0                                         True
+3036-0                                        False
+3037-0                                        False
+3038-0                                        False
+...                                             ...
+47342-2                                       False
+47343-2                                       False
+47344-2                                       False
+47345-2                                       False
+47346-2                                       False
 ...
 ```
 
@@ -237,6 +221,4 @@ import scanpy
 import spatialdata
 
 import squidpy
-
-%load_ext watermark
 ```

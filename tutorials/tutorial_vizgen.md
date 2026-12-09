@@ -1,7 +1,6 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_vizgen.html
 
-Analyze Vizgen data
-===================
+# Analyze Vizgen data
 
 ```python
 from pathlib import Path
@@ -13,12 +12,6 @@ import scanpy as sc
 import seaborn as sns
 
 import squidpy as sq
-
-sc.logging.print_header()
-```
-
-```text
-scanpy==1.9.0 anndata==0.8.0 umap==0.5.3 numpy==1.23.5 scipy==1.10.0 pandas==1.5.3 scikit-learn==1.2.1 statsmodels==0.13.5 python-igraph==0.10.3 pynndescent==0.5.8
 ```
 
 Download the data from [Vizgen MERFISH Mouse Brain Receptor Dataset](https://info.vizgen.com/mouse-brain-map?submissionGuid=a66ccb7f-87cf-4c55-83b9-5a2b6c0c12b9). Unpack the `.tar.gz` file. The dataset contains a MERFISH measurement of a gene panel containing 483 total genes including canonical brain cell type markers, GPCRs, and RTKs measured on 3 full coronal slices across 3 biological replicates. This is one slice of replicate 1.
@@ -49,8 +42,7 @@ adata = sq.read.vizgen(
 )
 ```
 
-Calculate quality control metrics
----------------------------------
+## Calculate quality control metrics
 
 Calculate the quality control metrics on the `anndata.AnnData` using `scanpy.pp.calculate_qc_metrics`.
 
@@ -138,8 +130,7 @@ sc.tl.umap(adata)
 sc.tl.leiden(adata)
 ```
 
-Visualize annotation on UMAP and spatial coordinates
-----------------------------------------------------
+## Visualize annotation on UMAP and spatial coordinates
 
 Subplot with scatter plot in UMAP (Uniform Manifold Approximation and Projection) basis. The embedded points were colored, respectively, according to the total counts, number of genes by counts, and leiden clusters in each of the subplots. This gives us some idea of what the data looks like.
 
@@ -166,19 +157,13 @@ sq.pl.spatial_scatter(
 )
 ```
 
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in `adata.uns['spatial']`
-```
-
 From this point clusters can be annotated by differentially expressed genes, e.g. `sc.tl.rank_genes_groups`or by integrating scRNA and transferring labels e.g. [Tangram](https://www.nature.com/articles/s41592-021-01264-7) or [Harmony](https://www.nature.com/articles/s41592-019-0619-0).
 
 ----
 
-Computation of spatial statistics
----------------------------------
+## Computation of spatial statistics
 
-Building the spatial neighbors graphs
--------------------------------------
+## Building the spatial neighbors graphs
 
 This example shows how to compute centrality scores, given a spatial graph and cell type annotation.
 
@@ -197,8 +182,7 @@ First, we need to compute a connectivity matrix from spatial coordinates to calc
 sq.gr.spatial_neighbors(adata, coord_type="generic", delaunay=True)
 ```
 
-Compute centrality scores
--------------------------
+## Compute centrality scores
 
 Centrality scores are calculated with `squidpy.gr.centrality_scores`, with the Leiden groups as clusters.
 
@@ -214,8 +198,7 @@ sq.pl.centrality_scores(adata, cluster_key="leiden", figsize=(16, 5))
 
 ----
 
-Compute co-occurrence probability
----------------------------------
+## Compute co-occurrence probability
 
 This example shows how to compute the co-occurrence probability.
 
@@ -258,18 +241,9 @@ sq.pl.spatial_scatter(
 )
 ```
 
-```text
-WARNING: `n_splits` was automatically set to `20` to prevent `39164x39164` distance matrix from being created
-```
-
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in `adata.uns['spatial']`
-```
-
 ----
 
-Neighbors enrichment analysis
------------------------------
+## Neighbors enrichment analysis
 
 This example shows how to run the neighbors enrichment analysis routine.
 
@@ -295,14 +269,9 @@ sq.pl.nhood_enrichment(
 sq.pl.spatial_scatter(adata_subsample, color="leiden", shape=None, size=2, ax=ax[1])
 ```
 
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in `adata.uns['spatial']`
-```
-
 ----
 
-Compute Ripley's statistics
----------------------------
+## Compute Ripley's statistics
 
 This example shows how to compute the Ripley's L function.
 
@@ -332,14 +301,9 @@ sq.pl.spatial_scatter(
 )
 ```
 
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in `adata.uns['spatial']`
-```
-
 ----
 
-Compute Moran's I score
------------------------
+## Compute Moran's I score
 
 This example shows how to compute the Moran's I global spatial auto-correlation statistics.
 
@@ -359,26 +323,17 @@ adata_subsample.uns["moranI"].head(10)
 ```
 
 ```text
-                I  pval_norm  var_norm  pval_z_sim  pval_sim   var_sim  \
-Slc17a7  0.741794        0.0  0.000012         0.0  0.009901  0.000026   
-Chrm1    0.645018        0.0  0.000012         0.0  0.009901  0.000018   
-Gfap     0.578457        0.0  0.000012         0.0  0.009901  0.000017   
-Baiap2   0.478913        0.0  0.000012         0.0  0.009901  0.000016   
-Sstr4    0.464468        0.0  0.000012         0.0  0.009901  0.000020   
-Glp2r    0.458457        0.0  0.000012         0.0  0.009901  0.000022   
-Mas1     0.448021        0.0  0.000012         0.0  0.009901  0.000021   
-Grin2b   0.441957        0.0  0.000012         0.0  0.009901  0.000013   
-Gprc5b   0.427084        0.0  0.000012         0.0  0.009901  0.000013   
-Npy2r    0.426206        0.0  0.000012         0.0  0.009901  0.000019   
-
-         pval_norm_fdr_bh  pval_z_sim_fdr_bh  pval_sim_fdr_bh  
-Slc17a7               0.0                0.0         0.014935  
-Chrm1                 0.0                0.0         0.014935  
-Gfap                  0.0                0.0         0.014935  
-Baiap2                0.0                0.0         0.014935  
-Sstr4                 0.0                0.0         0.014935  
-Glp2r                 0.0                0.0         0.014935  
-Mas1                  0.0                0.0         0.014935  
+                I  pval_norm  var_norm  pval_z_sim  pval_sim   var_sim
+Slc17a7  0.741794        0.0  0.000012         0.0  0.009901  0.000026
+Chrm1    0.645018        0.0  0.000012         0.0  0.009901  0.000018
+Gfap     0.578457        0.0  0.000012         0.0  0.009901  0.000017
+Baiap2   0.478913        0.0  0.000012         0.0  0.009901  0.000016
+Sstr4    0.464468        0.0  0.000012         0.0  0.009901  0.000020
+Glp2r    0.458457        0.0  0.000012         0.0  0.009901  0.000022
+Mas1     0.448021        0.0  0.000012         0.0  0.009901  0.000021
+Grin2b   0.441957        0.0  0.000012         0.0  0.009901  0.000013
+Gprc5b   0.427084        0.0  0.000012         0.0  0.009901  0.000013
+Npy2r    0.426206        0.0  0.000012         0.0  0.009901  0.000019
 ...
 ```
 
@@ -395,8 +350,4 @@ sq.pl.spatial_scatter(
     size=2,
     img=False,
 )
-```
-
-```text
-WARNING: Please specify a valid `library_id` or set it permanently in `adata.uns['spatial']`
 ```

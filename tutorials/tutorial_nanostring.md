@@ -1,7 +1,6 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_nanostring.html
 
-Analyze Nanostring data
-=======================
+# Analyze Nanostring data
 
 In this tutorial we show how we can use Squidpy and Scanpy for the analysis of Nanostring data.
 
@@ -14,16 +13,9 @@ import scanpy as sc
 import seaborn as sns
 
 import squidpy as sq
-
-sc.logging.print_header()
 ```
 
-```text
-scanpy==1.9.0 anndata==0.8.0 umap==0.5.3 numpy==1.23.5 scipy==1.10.0 pandas==1.5.3 scikit-learn==1.2.1 statsmodels==0.13.5 python-igraph==0.10.3 pynndescent==0.5.8
-```
-
-Download the data, unpack and load to AnnData
----------------------------------------------
+## Download the data, unpack and load to AnnData
 
 Download the data from [Nanostring FFPE Dataset](https://nanostring.com/products/cosmx-spatial-molecular-imager/ffpe-dataset/). Unpack the `.tar.gz` file.
 Load the unpacked dataset into an `anndata.AnnData` object. The dataset used here consists of a non-small-cell lung cancer (NSCLC) tissue which represents the largest single-cell and sub-cellular analysis on Formalin-Fixed Paraffin-Embedded (FFPE) samples.
@@ -49,13 +41,7 @@ adata = sq.read.nanostring(
 )
 ```
 
-```text
-WARNING: FOV `31` does not exist, skipping it.
-WARNING: FOV `32` does not exist, skipping it.
-```
-
-Calculate quality control metrics
----------------------------------
+## Calculate quality control metrics
 
 Obtain the control probes using their names prefixed with "NegPrb-".
 Calculate the quality control metrics on the `anndata.AnnData` using `scanpy.pp.calculate_qc_metrics`.
@@ -180,8 +166,7 @@ sc.tl.umap(adata)
 sc.tl.leiden(adata)
 ```
 
-Visualize annotation on UMAP and spatial coordinates
-----------------------------------------------------
+## Visualize annotation on UMAP and spatial coordinates
 
 Subplot with scatter plot in UMAP (Uniform Manifold Approximation and Projection) basis. The embedded points were colored, respectively, according to the total counts, number of genes by counts and leiden clusters in each of the subplots. This gives us some idea of what the data looks like.
 
@@ -235,7 +220,7 @@ sq.pl.spatial_segment(
 )
 ```
 
-If groups of observations are plotted (as above), it\'s possible to modify whether to "visualize" the segmentation masks that do not belong to any selected group. It is set as \"transparent\" by default (see above) but in cases where e.g. no image is present it can be useful to visualize them nonetheless.
+If groups of observations are plotted (as above), it's possible to modify whether to "visualize" the segmentation masks that do not belong to any selected group. It is set as \"transparent\" by default (see above) but in cases where e.g. no image is present it can be useful to visualize them nonetheless.
 
 A scale bar can also be added, where size and pixel units must be passed. The sizes of the scalebars for these examples are not real values and are purely for visualization purposes.
 
@@ -286,11 +271,9 @@ sq.pl.spatial_segment(
 
 ----
 
-Computation of spatial statistics
----------------------------------
+## Computation of spatial statistics
 
-Building the spatial neighbors graphs
--------------------------------------
+## Building the spatial neighbors graphs
 
 Spatial graph is a graph of spatial neighbors with observations as nodes and neighborhood relations between observations as edges. We use spatial coordinates of spots/cells to identify neighbors among them. Different approaches of defining a neighborhood relation among observations are used for different types of spatial datasets. We use `squidpy.gr.spatial_neighbors` to compute the spatial neighbors graph. We use this function for a non-grid dataset with `coord_type = 'generic'`.
 
@@ -397,8 +380,7 @@ adata.obsp["spatial_distances"]
 
 ----
 
-Compute centrality scores
--------------------------
+## Compute centrality scores
 
 This example shows how to compute centrality scores, given a spatial graph and cell type annotation.
 
@@ -431,8 +413,7 @@ sq.pl.centrality_scores(adata, cluster_key="leiden", figsize=(10, 6))
 
 ----
 
-Compute co-occurrence probability
----------------------------------
+## Compute co-occurrence probability
 
 This example shows how to compute the co-occurrence probability.
 
@@ -482,8 +463,7 @@ sq.pl.spatial_segment(
 
 ----
 
-Neighbors enrichment analysis
------------------------------
+## Neighbors enrichment analysis
 
 This example shows how to run the neighbors enrichment analysis routine.
 
@@ -534,8 +514,7 @@ sq.pl.spatial_segment(
 
 ----
 
-Compute Ripley's statistics
----------------------------
+## Compute Ripley's statistics
 
 This example shows how to compute the Ripley's L function.
 
@@ -575,8 +554,7 @@ sq.pl.spatial_segment(
 
 ----
 
-Compute Moran's I score
------------------------
+## Compute Moran's I score
 
 This example shows how to compute the Moran's I global spatial auto-correlation statistics.
 
@@ -596,26 +574,17 @@ adata_subset.uns["moranI"].head(10)
 ```
 
 ```text
-                I  pval_norm  var_norm  pval_z_sim  pval_sim   var_sim  \
-KRT19    0.774879        0.0  0.000076         0.0  0.009901  0.000193   
-OLFM4    0.752305        0.0  0.000076         0.0  0.009901  0.000204   
-CEACAM6  0.749981        0.0  0.000076         0.0  0.009901  0.000179   
-KRT17    0.665890        0.0  0.000076         0.0  0.009901  0.000172   
-S100A6   0.624956        0.0  0.000076         0.0  0.009901  0.000132   
-TM4SF1   0.586031        0.0  0.000076         0.0  0.009901  0.000196   
-EPCAM    0.556131        0.0  0.000076         0.0  0.009901  0.000171   
-KRT8     0.528026        0.0  0.000076         0.0  0.009901  0.000132   
-ANXA2    0.511835        0.0  0.000076         0.0  0.009901  0.000163   
-PIGR     0.498941        0.0  0.000076         0.0  0.009901  0.000155   
-
-         pval_norm_fdr_bh  pval_z_sim_fdr_bh  pval_sim_fdr_bh  
-KRT19                 0.0                0.0          0.01929  
-OLFM4                 0.0                0.0          0.01929  
-CEACAM6               0.0                0.0          0.01929  
-KRT17                 0.0                0.0          0.01929  
-S100A6                0.0                0.0          0.01929  
-TM4SF1                0.0                0.0          0.01929  
-EPCAM                 0.0                0.0          0.01929  
+                I  pval_norm  var_norm  pval_z_sim  pval_sim   var_sim
+KRT19    0.774879        0.0  0.000076         0.0  0.009901  0.000193
+OLFM4    0.752305        0.0  0.000076         0.0  0.009901  0.000204
+CEACAM6  0.749981        0.0  0.000076         0.0  0.009901  0.000179
+KRT17    0.665890        0.0  0.000076         0.0  0.009901  0.000172
+S100A6   0.624956        0.0  0.000076         0.0  0.009901  0.000132
+TM4SF1   0.586031        0.0  0.000076         0.0  0.009901  0.000196
+EPCAM    0.556131        0.0  0.000076         0.0  0.009901  0.000171
+KRT8     0.528026        0.0  0.000076         0.0  0.009901  0.000132
+ANXA2    0.511835        0.0  0.000076         0.0  0.009901  0.000163
+PIGR     0.498941        0.0  0.000076         0.0  0.009901  0.000155
 ...
 ```
 

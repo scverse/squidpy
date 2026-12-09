@@ -13,8 +13,6 @@ from matplotlib import pyplot as plt
 from scipy.cluster import hierarchy as sch
 
 import squidpy as sq
-
-%matplotlib inline
 ```
 
 ## Single-Cell Clustering of Vizgen MERFISH Mouse Liver Data
@@ -158,8 +156,7 @@ EC marker                         4
 AEC marker                        2
 Myeloid marker                    2
 Macrophage/Hepatocyte marker      1
-Basophil marker                   1
-Name: Markers, dtype: int64
+...
 ```
 
 ### Calculate Leiden Cluster Average Expression Signatures
@@ -238,11 +235,6 @@ Leiden-11 AEC_Potential-HSC
 Leiden-12 SEC
 Leiden-13 Macrophage
 Leiden-14 AEC_Hepatocyte
-Leiden-15 SEC
-Leiden-16 MK
-Leiden-17 HSC
-Leiden-18 Neutrophil
-Leiden-19 HSC_Pre-B-cell
 ...
 ```
 
@@ -283,9 +275,9 @@ sq.pl.spatial_scatter(adata, groups=peri_portal, color="Cluster", size=15, img=F
 ```
 
 ## Neighborhood Enrichment
-In this section we will use Squidpy to identify clusters that are spatially enriched for one another using a neighborhood enrichment test {func}`squidpy.gr.nhood_enrichment`. This test determines if cells belonging to two different clusters are close to each other more often than expected. 
+In this section we will use Squidpy to identify clusters that are spatially enriched for one another using a neighborhood enrichment test `squidpy.gr.nhood_enrichment`. This test determines if cells belonging to two different clusters are close to each other more often than expected. 
 
-In order to run this test we first have to calculate a connectivity graph using the {func}`squidpy.gr.spatial_neighbors` method. This graph consists of cells (nodes) and cell-cell interactions (edges). 
+In order to run this test we first have to calculate a connectivity graph using the `squidpy.gr.spatial_neighbors` method. This graph consists of cells (nodes) and cell-cell interactions (edges). 
 
 We also visualize the neighborhood enrichment using a hierarchically clustered heatmap which shows clusters of enriched neighborhoods in our tissue.
 
@@ -301,10 +293,6 @@ sq.pl.nhood_enrichment(
     vmax=100,
     figsize=(5, 5),
 )
-```
-
-```text
-  0%|          | 0/1000 [00:00<?, ?/s]
 ```
 
 ### Neighborhood Enrichment Clusters

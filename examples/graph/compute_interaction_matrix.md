@@ -7,12 +7,10 @@ This example shows how to compute the interaction matrix.
 The interaction matrix quantifies the number of edges that nodes belonging to a given annotation shares with the other
 annotations. It's a descriptive statistics of the spatial graph.
 
-:::{seealso}
+See also:
 
-    See {doc}`compute_spatial_neighbors` for general usage of
-    {func}`squidpy.gr.spatial_neighbors`.
-
-:::
+See `compute_spatial_neighbors` for general usage of
+`squidpy.gr.spatial_neighbors`.
 
 ```python
 import squidpy as sq
@@ -29,14 +27,14 @@ AnnData object with n_obs × n_vars = 4668 × 34
 ```
 
 First, we need to compute a connectivity matrix from spatial coordinates. We can use
-{func}`squidpy.gr.spatial_neighbors` for this purpose.
+`squidpy.gr.spatial_neighbors` for this purpose.
 
 ```python
 sq.gr.spatial_neighbors(adata)
 ```
 
-We can compute the interaction matrix with {func}`squidpy.gr.interaction_matrix`. Specify ``normalized = True``
-if you want a row-normalized matrix. Results can be visualized with {func}`squidpy.pl.interaction_matrix`.
+We can compute the interaction matrix with `squidpy.gr.interaction_matrix`. Specify `normalized = True`
+if you want a row-normalized matrix. Results can be visualized with `squidpy.pl.interaction_matrix`.
 
 ```python
 sq.gr.interaction_matrix(adata, cluster_key="cell type")
