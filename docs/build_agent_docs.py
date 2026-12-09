@@ -9,6 +9,7 @@ Usage: ``python docs/build_agent_docs.py <outdir>``
 from __future__ import annotations
 
 import json
+import re
 import sys
 from functools import cache
 from pathlib import Path
@@ -17,7 +18,6 @@ BASE = "https://scverse.org/squidpy"
 HTML = "https://squidpy.scverse.org/en/stable"
 NOTEBOOKS = Path(__file__).parent / "notebooks"
 SECTIONS = {"Tutorials": "tutorials", "Examples": "examples"}
-MAX_OUTPUT_LINES = 20
 
 
 # ImageContainer is replaced in squidpy 2.0, so notebooks built on it would teach agents an outdated API
@@ -65,27 +65,72 @@ def _published() -> frozenset[str]:
     return frozenset(str(p.relative_to(NOTEBOOKS).with_suffix("")) for ps in _notebooks().values() for p in ps)
 
 
+# Sphinx-only syntax in the notebooks, rewritten to plain Markdown
+ROLE = re.compile(r"\{(?:func|class|attr|meth|mod|doc|data|obj|ref|math)\}`~?([^`<]+?)(?:\s*<[^>]+>)?`")
+CITE = re.compile(r"\{cite(?::\w+)?\}`([^`]+)`")
+AUTHOR_YEAR = re.compile(r"([A-Za-z]+?)(\d{4})")
+RST_LINK = re.compile(r"`([^`<]+?)\s*<(https?://[^>]+)>`__?")
+RST_HEADING = re.compile(r"^(\S.*)\n([=\-~])\2{2,}[ \t]*$", re.M)
+FENCE = re.compile(r"^:::[ \t]*(?:\{(\w+)\})?[ \t]*$", re.M)
+ADMONITIONS = {"seealso": "See also:", "note": "Note:", "warning": "Warning:"}
+# boilerplate that is stale or meaningless outside the rendered notebook
+DROP_PARAGRAPHS = ("environment.yml", "conda env create")
+DROP_CODE_LINES = ("sc.logging.print_header()", "__version__")
+NOISE_OUTPUT = re.compile(r"\d+%\||^(?:INFO|WARNING)\b|\b[a-z][\w-]*==\d")  # progress bars, logging, version prints
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+MAX_OUTPUT_LINES = 15
+MAX_LINE = 200
+
+
+def _citation(m: re.Match[str]) -> str:
+    """Bibliography keys such as `lohoff2020highly` read as "Lohoff et al. 2020"."""
+    ay = AUTHOR_YEAR.match(m[1])
+    return f"{ay[1].capitalize()} et al. {ay[2]}" if ay else f"({m[1]})"
+
+
+def _clean_markdown(src: str) -> str:
+    src = "\n\n".join(par for par in src.split("\n\n") if not any(d in par for d in DROP_PARAGRAPHS))
+    src = CITE.sub(_citation, src)
+    src = re.sub(r"^\.\. math::\n", "", src, flags=re.M)
+    src = re.sub(r"(?<!`)``(?!`)", "`", src)  # RST literals
+    src = ROLE.sub(r"`\1`", src)
+    src = RST_LINK.sub(r"[\1](\2)", src)
+    src = RST_HEADING.sub(lambda m: ("# " if m[2] == "=" else "## ") + m[1], src)
+    if FENCE.search(src):  # admonition bodies are indented, which Markdown would read as a code block
+        src = re.sub(r"^ {4}(?=\S)", "", FENCE.sub(lambda m: ADMONITIONS.get(m[1] or "", ""), src), flags=re.M)
+    src = re.sub(r"^!\[.*\n?", "", src, flags=re.M)  # images are not copied
+    return src.replace("\\'", "'").strip()
+
+
+def _clean_code(src: str) -> str:
+    lines = src.splitlines()
+    return "\n".join(ln for ln in lines if not ln.startswith("%") and not any(d in ln for d in DROP_CODE_LINES)).strip()
+
+
 def _output_text(out: dict) -> str | None:
     if out.get("name") == "stderr" or "image/png" in out.get("data", {}):
         return None  # warnings and figures are noise in text
     text = out.get("text") or out.get("data", {}).get("text/plain")
-    if not text:
-        return None
-    lines = "".join(text).splitlines()
-    return "\n".join(lines[:MAX_OUTPUT_LINES] + ["..."] * (len(lines) > MAX_OUTPUT_LINES))
+    lines = [
+        line[:MAX_LINE] for line in ANSI.sub("", "".join(text or "")).splitlines() if not NOISE_OUTPUT.search(line)
+    ]
+    if any(line.endswith("\\") for line in lines):  # pandas wrapped a wide table: keep the first block
+        lines = lines[: lines.index("")] if "" in lines else lines
+        lines = [line.rstrip(" \\") for line in lines] + ["..."]
+    if len(lines) > MAX_OUTPUT_LINES:
+        lines = [*lines[:MAX_OUTPUT_LINES], "..."]
+    return "\n".join(lines).strip("\n") or None
 
 
 def to_markdown(nb: dict, rel: str) -> str:
-    """Markdown cells as they are, code cells as Python blocks, short text outputs as text blocks."""
+    """Markdown cells in plain Markdown, code cells as Python blocks, short text outputs as text blocks."""
     parts = [f"> Markdown copy of {HTML}/notebooks/{rel}.html"]
     for cell in nb["cells"]:
         src = "".join(cell["source"]).strip()
-        if not src or all(line.startswith("%") for line in src.splitlines()):
-            continue
-        if cell["cell_type"] == "markdown":
-            parts.append(src)
-        elif cell["cell_type"] == "code":
-            parts.append(f"```python\n{src}\n```")
+        if cell["cell_type"] == "markdown" and (md := _clean_markdown(src)):
+            parts.append(md)
+        elif cell["cell_type"] == "code" and (code := _clean_code(src)):
+            parts.append(f"```python\n{code}\n```")
             parts += [f"```text\n{t}\n```" for out in cell.get("outputs", []) if (t := _output_text(out))]
     return "\n\n".join(parts) + "\n"
 
@@ -105,7 +150,7 @@ def _title_and_summary(nb: dict) -> tuple[str, str]:
         for line in lines
         if line and line != title and not line.startswith(("#", "!", "<")) and set(line) - set("=-~")
     )
-    return title, summary[:200]
+    return _clean_markdown(title), summary[:200]
 
 
 def llms_txt() -> str:
@@ -114,6 +159,9 @@ def llms_txt() -> str:
         "# squidpy",
         "",
         f"> Spatial single-cell analysis in Python, part of scverse. Full documentation: {HTML}/",
+        "",
+        "Most `sq.gr` functions need a spatial graph from `sq.gr.spatial_neighbors` first, and write their results to"
+        " `adata.uns` or `adata.obsp`. Most have a plot of the same name in `sq.pl`, e.g. `sq.pl.nhood_enrichment`.",
     ]
     for section, paths in _notebooks().items():
         out += ["", f"## {section}", ""]
