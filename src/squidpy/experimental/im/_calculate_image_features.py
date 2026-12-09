@@ -305,19 +305,26 @@ def _uses_channels(parsed: _ParsedFeatures) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _build_cp_config(cp_flags: dict[str, bool], channel_names: list[str]) -> dict[str, Any]:
+def _build_cp_config(
+    cp_flags: dict[str, bool], channel_names: list[str], *, image_dtype: np.dtype | None = None
+) -> dict[str, Any]:
     """Build a cp_measure featurizer config from parsed flags.
 
     Empty ``cp_flags`` (the default-all case) enables every feature.
     Otherwise only the explicitly requested features are turned on.
     """
+    # cp_measure's Costes needs the acquisition grid for float input (images scaled to 0-1 are float):
+    # the integer dtype's maximum, else 65535 as for 16-bit data.
+    dtype = np.dtype(image_dtype) if image_dtype is not None else None
+    scale_max = min(int(np.iinfo(dtype).max), 2**32 - 1) if dtype is not None and dtype.kind in "ui" else 65535
+    costes = {"correlation_costes_params": {"scale_max": scale_max}}
     if not cp_flags:
-        return make_featurizer_config(channel_names)
+        return make_featurizer_config(channel_names, **costes)
 
     # Start from every known toggle off, then enable the requested ones.
     all_off = dict.fromkeys(set().union(*_CPMEASURE_FLAGS.values()), False)
     all_off.update(cp_flags)
-    return make_featurizer_config(channel_names, **all_off)
+    return make_featurizer_config(channel_names, **all_off, **costes)
 
 
 # ---------------------------------------------------------------------------
@@ -1213,7 +1220,11 @@ def calculate_image_features(
         )
 
     # Build cp_measure config once; the same dict is reused for every tile.
-    cp_config = _build_cp_config(parsed.cp_flags, channel_names) if parsed.cp_flags is not None else None
+    cp_config = (
+        _build_cp_config(parsed.cp_flags, channel_names, image_dtype=None if image_da is None else image_da.dtype)
+        if parsed.cp_flags is not None
+        else None
+    )
     # one intensity range per channel for the whole image, so that every tile is scaled alike
     channel_ranges = (
         _channel_ranges(image_da, channel_names, intensity_range)
