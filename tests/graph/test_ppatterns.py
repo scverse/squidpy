@@ -196,23 +196,26 @@ def test_co_occurrence_reproducibility(adata: AnnData):
 
 
 def test_co_occurrence_matches_brute_force(adata: AnnData):
-    """Pair counts equal a direct count over all pairs, with an unused category shifting the codes."""
+    """Pair counts equal a direct count over all pairs; an unused category keeps its (zero) row."""
     cats = adata.obs["leiden"].cat.categories
     adata.obs["leiden"] = adata.obs["leiden"].cat.add_categories("unused").cat.reorder_categories(["unused", *cats])
     occ, interval = co_occurrence(adata, cluster_key="leiden", copy=True)
 
     xy = adata.obsm[Key.obsm.spatial].astype(np.float64)
-    labs = adata.obs["leiden"].cat.codes.to_numpy() - 1  # drop the unused code 0
-    k = len(cats)
+    labs = adata.obs["leiden"].cat.codes.to_numpy()
+    k = len(cats) + 1
     d2 = ((xy[:, None] - xy[None]) ** 2).sum(-1)
     np.fill_diagonal(d2, np.inf)
     pair = labs[:, None] * k + labs[None, :]
     counts = np.stack([np.bincount(pair[d2 <= t * t], minlength=k * k).reshape(k, k) for t in interval[1:]], axis=-1)
     np.testing.assert_array_equal(_occur_count(xy, interval[1:], labs, k), counts)
 
-    row = counts.sum(axis=0)
-    with np.errstate(divide="ignore", invalid="ignore"):  # empty bins are 0 in the output
-        expected = counts.transpose(1, 0, 2) / row[None] / (row / row.sum(axis=0))[:, None]
+    assert occ.shape == (k, k, len(interval) - 1)
+    assert not occ[0].any() and not occ[:, 0].any()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        p_i_given_c = counts / counts.sum(axis=1, keepdims=True)  # [c, i, r]
+        p_i = counts.sum(axis=0) / counts.sum(axis=(0, 1))  # [i, r]
+        expected = p_i_given_c.transpose(1, 0, 2) / p_i[:, None]
     np.testing.assert_allclose(occ, np.nan_to_num(expected, nan=0.0, posinf=0.0))
 
 

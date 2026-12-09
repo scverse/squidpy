@@ -9,7 +9,6 @@ import numba.types as nt
 import numpy as np
 import pandas as pd
 from anndata import AnnData
-from numba import njit
 from scanpy import logging as logg
 from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
@@ -310,7 +309,8 @@ def _occur_count(spatial: NDArrayA, thresholds: NDArrayA, labs: NDArrayA, k: int
 
     One KD-tree per label and dual-tree counting (:meth:`scipy.spatial.cKDTree.count_neighbors`):
     memory stays linear in the number of points, and groups of points entirely within, or entirely
-    beyond, a radius are counted at once instead of pair by pair. Label pairs run in parallel threads.
+    beyond, a radius are counted at once instead of pair by pair. Tree builds and label pairs run in
+    a thread pool sized like squidpy's numba kernels (``NUMBA_NUM_THREADS``), so one setting caps both.
     """
     n_jobs = get_n_numba_threads(None)
     trees = thread_map(lambda c: cKDTree(spatial[labs == c]), range(k), n_jobs=n_jobs)
@@ -327,22 +327,16 @@ def _occur_count(spatial: NDArrayA, thresholds: NDArrayA, labs: NDArrayA, k: int
     return counts
 
 
-@njit(cache=True)
 def _occur_prob(counts: NDArrayA) -> NDArrayA:
-    k, _, l_val = counts.shape
-    occ_prob = np.zeros((k, k, l_val), dtype=np.float64)
+    """``occ[i, c, r] = P(i | c, r) / P(i | r)``; 0 where a label has no pairs at ``r``."""
     row_sums = counts.sum(axis=0)
-    totals = row_sums.sum(axis=0)
-    for r in range(l_val):
-        probs = row_sums[:, r] / totals[r]
-        for c in range(k):
-            for i in range(k):
-                if probs[i] != 0.0 and row_sums[c, r] != 0.0:
-                    occ_prob[i, c, r] = (counts[c, i, r] / row_sums[c, r]) / probs[i]
-    return occ_prob
+    probs = row_sums / row_sums.sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        occ = counts.transpose(1, 0, 2) / row_sums[None] / probs[:, None]
+    return np.nan_to_num(occ, nan=0.0, posinf=0.0)
 
 
-def _co_occurrence_helper(spatial: NDArrayA, v_radium: NDArrayA, labs: NDArrayA) -> NDArrayA:
+def _co_occurrence_helper(spatial: NDArrayA, v_radium: NDArrayA, labs: NDArrayA, k: int) -> NDArrayA:
     """
     Co-occurrence probabilities of every label pair at every distance threshold.
 
@@ -351,19 +345,17 @@ def _co_occurrence_helper(spatial: NDArrayA, v_radium: NDArrayA, labs: NDArrayA)
     spatial : np.ndarray, float64
          ``(n, 2)`` coordinates.
     v_radium : np.ndarray, float64
-         Distance thresholds (in ascending order); the first one only opens the first bin.
+         Interval edges in ascending order. ``v_radium[0]`` is ignored; the thresholds are ``v_radium[1:]``.
     labs : np.ndarray
-         Cluster labels (as integers).
+         Category codes in ``0..k-1``.
+    k
+         Number of categories, used or not.
 
     Returns
     -------
     occ_prob : np.ndarray
          A 3D array of shape (k, k, len(v_radium)-1) containing the co-occurrence probabilities.
     """
-    # labels as 0..k-1 over the labels present: the shape the previous kernel produced, without
-    # indexing past k when a category is unused
-    _, labs = np.unique(labs, return_inverse=True)
-    k = int(labs.max()) + 1
     return _occur_prob(_occur_count(spatial, v_radium[1:], labs, k))
 
 
@@ -410,9 +402,8 @@ def co_occurrence(
 
     spatial = adata.obsm[spatial_key].astype(fp)
     original_clust = adata.obs[cluster_key]
-    labs = original_clust.cat.codes.to_numpy().astype(ip)  # same mapping, without a per-cell loop
+    labs = original_clust.cat.codes.to_numpy().astype(ip)
     if (labs < 0).any():
-        # code -1 would index out of bounds in the kernel (the old per-cell dict raised KeyError)
         raise ValueError(f"`adata.obs[{cluster_key!r}]` contains missing values.")
 
     # create intervals thresholds
@@ -424,7 +415,7 @@ def co_occurrence(
     if len(interval) <= 1:
         raise ValueError(f"Expected interval to be of length `>= 2`, found `{len(interval)}`.")
 
-    out = _co_occurrence_helper(spatial[:, :2], interval, labs)
+    out = _co_occurrence_helper(spatial[:, :2], interval, labs, len(original_clust.cat.categories))
     start = logg.info(f"Calculating co-occurrence probabilities for `{len(interval)}` intervals")
 
     if copy:
