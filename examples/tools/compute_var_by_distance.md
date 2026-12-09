@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/tools/compute_var_by_distance.html
 
-# Calculate distances to a user-defined anchor point
+Calculate distances to a user-defined anchor point
+==================================================
 
 This example shows how to use `squidpy.tl.var_by_distance` to calculate the minimum distances of all observations
 to a user-defined anchor point, store the results in `anndata.AnnData.obsm` and plot the expression by distance.

@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_nanostring.html
 
-# Analyze Nanostring data
+Analyze Nanostring data
+=======================
 
 In this tutorial we show how we can use Squidpy and Scanpy for the analysis of Nanostring data.
 
@@ -15,7 +16,8 @@ import seaborn as sns
 import squidpy as sq
 ```
 
-## Download the data, unpack and load to AnnData
+Download the data, unpack and load to AnnData
+---------------------------------------------
 
 Download the data from [Nanostring FFPE Dataset](https://nanostring.com/products/cosmx-spatial-molecular-imager/ffpe-dataset/). Unpack the `.tar.gz` file.
 Load the unpacked dataset into an `anndata.AnnData` object. The dataset used here consists of a non-small-cell lung cancer (NSCLC) tissue which represents the largest single-cell and sub-cellular analysis on Formalin-Fixed Paraffin-Embedded (FFPE) samples.
@@ -41,7 +43,8 @@ adata = sq.read.nanostring(
 )
 ```
 
-## Calculate quality control metrics
+Calculate quality control metrics
+---------------------------------
 
 Obtain the control probes using their names prefixed with "NegPrb-".
 Calculate the quality control metrics on the `anndata.AnnData` using `scanpy.pp.calculate_qc_metrics`.
@@ -166,7 +169,8 @@ sc.tl.umap(adata)
 sc.tl.leiden(adata)
 ```
 
-## Visualize annotation on UMAP and spatial coordinates
+Visualize annotation on UMAP and spatial coordinates
+----------------------------------------------------
 
 Subplot with scatter plot in UMAP (Uniform Manifold Approximation and Projection) basis. The embedded points were colored, respectively, according to the total counts, number of genes by counts and leiden clusters in each of the subplots. This gives us some idea of what the data looks like.
 
@@ -271,9 +275,11 @@ sq.pl.spatial_segment(
 
 ----
 
-## Computation of spatial statistics
+Computation of spatial statistics
+---------------------------------
 
-## Building the spatial neighbors graphs
+Building the spatial neighbors graphs
+-------------------------------------
 
 Spatial graph is a graph of spatial neighbors with observations as nodes and neighborhood relations between observations as edges. We use spatial coordinates of spots/cells to identify neighbors among them. Different approaches of defining a neighborhood relation among observations are used for different types of spatial datasets. We use `squidpy.gr.spatial_neighbors` to compute the spatial neighbors graph. We use this function for a non-grid dataset with `coord_type = 'generic'`.
 
@@ -380,7 +386,8 @@ adata.obsp["spatial_distances"]
 
 ----
 
-## Compute centrality scores
+Compute centrality scores
+-------------------------
 
 This example shows how to compute centrality scores, given a spatial graph and cell type annotation.
 
@@ -413,7 +420,8 @@ sq.pl.centrality_scores(adata, cluster_key="leiden", figsize=(10, 6))
 
 ----
 
-## Compute co-occurrence probability
+Compute co-occurrence probability
+---------------------------------
 
 This example shows how to compute the co-occurrence probability.
 
@@ -463,7 +471,8 @@ sq.pl.spatial_segment(
 
 ----
 
-## Neighbors enrichment analysis
+Neighbors enrichment analysis
+-----------------------------
 
 This example shows how to run the neighbors enrichment analysis routine.
 
@@ -514,7 +523,8 @@ sq.pl.spatial_segment(
 
 ----
 
-## Compute Ripley's statistics
+Compute Ripley's statistics
+---------------------------
 
 This example shows how to compute the Ripley's L function.
 
@@ -554,7 +564,8 @@ sq.pl.spatial_segment(
 
 ----
 
-## Compute Moran's I score
+Compute Moran's I score
+-----------------------
 
 This example shows how to compute the Moran's I global spatial auto-correlation statistics.
 

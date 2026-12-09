@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/plotting/plot_segment.html
 
-# Plot segmentation masks
+Plot segmentation masks
+=======================
 
 This example shows how to use `squidpy.pl.spatial_segment` to plot
 segmentation masks and features in `anndata.AnnData`.

@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_seqfish.html
 
-# Analyze seqFISH data
+Analyze seqFISH data
+====================
 
 This tutorial shows how to apply Squidpy for the analysis of seqFISH data.
 
@@ -26,7 +27,8 @@ with `squidpy.pl.spatial_scatter`.
 sq.pl.spatial_scatter(adata, color="celltype_mapped_refined", shape=None, figsize=(10, 10))
 ```
 
-## Neighborhood enrichment analysis
+Neighborhood enrichment analysis
+--------------------------------
 Similar to other spatial data, we can investigate spatial organization of clusters
 in a quantitative way, by computing a neighborhood enrichment score.
 You can compute such score with the following function: `squidpy.gr.nhood_enrichment`.
@@ -86,7 +88,8 @@ sq.pl.spatial_scatter(
 )
 ```
 
-## Co-occurrence across spatial dimensions
+Co-occurrence across spatial dimensions
+---------------------------------------
 In addition to the neighbor enrichment score, we can visualize cluster co-occurrence
 in spatial dimensions.
 This is a similar analysis of the one presented above,
@@ -94,8 +97,9 @@ yet it does not operate on the connectivity matrix,
 but on the original spatial coordinates.
 The co-occurrence score is defined as:
 
-
-    \frac{p(exp|cond)}{p(exp)}
+$$
+\frac{p(exp|cond)}{p(exp)}
+$$
 
 where `p(exp|cond)` is the conditional probability of observing a
 cluster `exp` conditioned on the presence of a cluster `cond`, whereas
@@ -105,7 +109,7 @@ around each cell in the tissue.
 
 We can compute this score with `squidpy.gr.co_occurrence`
 and set the cluster annotation for the conditional probability with
-the argument `clusters`. Then, we visualize the results with
+the argument ``clusters``. Then, we visualize the results with
 `squidpy.pl.co_occurrence`.
 
 ```python
@@ -128,7 +132,8 @@ to the *Lateral plate mesoderm* cells.
 It should be noted that the distance units corresponds to
 the spatial coordinates saved in `adata.obsm['spatial']`.
 
-## Ligand-receptor interaction analysis
+Ligand-receptor interaction analysis
+------------------------------------
 The analysis showed above has provided us with quantitative information on
 cellular organization and communication at the tissue level.
 We might be interested in getting a list of potential candidates that might be driving
@@ -145,8 +150,8 @@ Let's perform the analysis and visualize the result for three clusters of
 interest: *Lateral plate mesoderm*,
 *Intermediate mesoderm* and *Allantois*. For the visualization, we will
 filter out annotations
-with low-expressed genes (with the `means_range` argument)
-and decreasing the threshold for the adjusted p-value (with the `alpha` argument).
+with low-expressed genes (with the ``means_range`` argument)
+and decreasing the threshold for the adjusted p-value (with the ``alpha`` argument).
 
 ```python
 sq.gr.ligrec(

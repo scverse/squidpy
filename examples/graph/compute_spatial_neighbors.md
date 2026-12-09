@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/graph/compute_spatial_neighbors.html
 
-# Building spatial neighbors graph
+Building spatial neighbors graph
+================================
 
 This example shows how to compute a spatial neighbors graph.
 

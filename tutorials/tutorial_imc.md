@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_imc.html
 
-# Analyze Imaging Mass Cytometry data
+Analyze Imaging Mass Cytometry data
+===================================
 
 This tutorial shows how to apply Squidpy to Imaging Mass Cytometry data.
 
@@ -37,8 +38,9 @@ We can visualize cluster co-occurrence in spatial dimensions using the original
 spatial coordinates.
 The co-occurrence score is defined as:
 
-
-    \frac{p(exp|cond)}{p(exp)}
+$$
+\frac{p(exp|cond)}{p(exp)}
+$$
 
 where `p(exp|cond)` is the conditional probability of observing a
 cluster `exp` conditioned on the presence of a cluster `cond`, whereas
@@ -48,7 +50,7 @@ around each cell in the tissue.
 
 We can compute this score with `squidpy.gr.co_occurrence`
 and set the cluster annotation for the conditional probability with
-the argument `clusters`. Then, we visualize the results with
+the argument ``clusters``. Then, we visualize the results with
 `squidpy.pl.co_occurrence`.
 We visualize the result for two conditional groups, namely
 *basal CK tumor cell* and *T cells*.
@@ -80,7 +82,7 @@ then they will have a high score and can be defined as being *enriched*.
 On the other hand, if they are far apart, the score will be low
 and they can be defined as *depleted*.
 This score is based on a permutation-based test, and you can set
-the number of permutations with the `n_perms` argument (default is 1000).
+the number of permutations with the ``n_perms`` argument (default is 1000).
 
 Since the function works on a connectivity matrix, we need to compute that as well.
 This can be done with `squidpy.gr.spatial_neighbors`.

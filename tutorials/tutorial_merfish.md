@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_merfish.html
 
-# Analyze Merfish data
+Analyze Merfish data
+========================
 
 This tutorial shows how to apply Squidpy for the analysis of Merfish data.
 
@@ -42,7 +43,8 @@ is stored in `adata.obs["Bregma"]`, see original paper for definition.
 sq.pl.spatial_scatter(adata[adata.obs.Bregma == -9], shape=None, color="Cell_class", size=1)
 ```
 
-## Neighborhood enrichment analysis in 3D
+Neighborhood enrichment analysis in 3D
+--------------------------------------
 It is important to consider whether the analysis should be performed on the 3D
 spatial coordinates or the 2D coordinates for a single slice. Functions that
 make use of the spatial graph can already support 3D coordinates, but it is important
@@ -51,7 +53,7 @@ Let's start with the neighborhood enrichment score. You can read more on the fun
 in the docs at `../examples/graph/compute_spatial_neighbors`.
 First, we need to compute a neighbor graph with `squidpy.gr.spatial_neighbors`.
 If we want to compute the neighbor graph on the 3D coordinate space,
-we need to specify `spatial_key = "spatial3d"`.
+we need to specify ``spatial_key = "spatial3d"``.
 Then we can use `squidpy.gr.nhood_enrichment` to compute the score, and visualize
 it with `squidpy.pl.nhood_enrichment`.
 
@@ -111,7 +113,8 @@ sq.pl.spatial_scatter(
 )
 ```
 
-## Spatially variable genes with spatial autocorrelation statistics
+Spatially variable genes with spatial autocorrelation statistics
+----------------------------------------------------------------
 With Squidpy we can investigate spatial variability of gene expression.
 This is an example of a function that only supports 2D data.
 `squidpy.gr.spatial_autocorr` conveniently wraps two

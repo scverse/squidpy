@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/plotting/plot_scatter.html
 
-# Plot scatter plot in spatial coordinates
+Plot scatter plot in spatial coordinates
+========================================
 
 This example shows how to use `squidpy.pl.spatial_scatter` to plot
 annotations and features stored in `anndata.AnnData`.
@@ -30,7 +31,7 @@ sq.pl.spatial_scatter(adata, color=["Sox8", "cluster"])
 
 `squidpy.pl.spatial_scatter` closely resembles `scanpy.pl.spatial` but
 it provides additional functionalities. For instance, with the
-` `shape `\` argument it's possible to plot polygons such as square
+`shape` argument it's possible to plot polygons such as square
 or hexagons, a useful feature when technologies other than Visium are
 used, such as *Dbit-seq*. Furthermore, it's also possible to plot a
 scale bar, where size and pixel units must be passed. The size for this

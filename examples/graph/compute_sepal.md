@@ -36,13 +36,13 @@ there are 2 important aspects to consider when computing sepal:
 
 - The function only accepts grid-like spatial graphs. Make sure to specify the
   maximum number of neighbors in your data (6 for an hexagonal grid like Visium)
-  with `max_neighs = 6`.
+  with ``max_neighs = 6``.
 - It is useful to filter out genes that are expressed in very few observations
   and might be wrongly identified as being spatially variable. If you are performing
   pre-processing with Scanpy, there is a convenient function that can be used BEFORE
   normalization `scanpy.pp.calculate_qc_metrics`. It computes several useful
   summary statistics on both observation and feature axis. We will be using the
-  `n_cells` columns in `anndata.AnnData.var` to filter out genes that are expressed in
+  ``n_cells`` columns in `anndata.AnnData.var` to filter out genes that are expressed in
   less than 100 observations.
 
 Before computing the Sepal score, we first need to compute a spatial graph with `squidpy.gr.spatial_neighbors`.

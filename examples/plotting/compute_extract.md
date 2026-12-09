@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/plotting/compute_extract.html
 
-# Plot features in adata.obsm
+Plot features in adata.obsm
+===========================
 
 This example shows how to use `squidpy.pl.extract` to plot features in
 `anndata.AnnData.obsm`.

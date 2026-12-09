@@ -48,4 +48,4 @@ sq.pl.spatial_scatter(adata, color="cluster", size=20, shape=None)
 ```
 
 There are also 2 other Ripley's statistics available (that are closely related):
-`mode = 'F'` and `mode = 'G'`.
+``mode = 'F'`` and ``mode = 'G'``.

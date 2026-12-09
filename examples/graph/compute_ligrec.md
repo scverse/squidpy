@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/graph/compute_ligrec.html
 
-# Receptor-ligand analysis
+Receptor-ligand analysis
+========================
 
 This example shows how to run the receptor-ligand analysis.
 

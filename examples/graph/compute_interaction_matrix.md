@@ -33,7 +33,7 @@ First, we need to compute a connectivity matrix from spatial coordinates. We can
 sq.gr.spatial_neighbors(adata)
 ```
 
-We can compute the interaction matrix with `squidpy.gr.interaction_matrix`. Specify `normalized = True`
+We can compute the interaction matrix with `squidpy.gr.interaction_matrix`. Specify ``normalized = True``
 if you want a row-normalized matrix. Results can be visualized with `squidpy.pl.interaction_matrix`.
 
 ```python

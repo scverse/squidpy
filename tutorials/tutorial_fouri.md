@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_fouri.html
 
-# Analyze 4i data
+Analyze 4i data
+===============
 
 This tutorial shows how to apply Squidpy for the analysis of 4i data.
 
@@ -23,7 +24,8 @@ with `squidpy.pl.spatial_scatter`.
 sq.pl.spatial_scatter(adata, shape=None, color="cluster", size=1)
 ```
 
-## Neighborhood enrichment analysis
+Neighborhood enrichment analysis
+--------------------------------
 Similar to other spatial data, we can investigate spatial organization of clusters
 in a quantitative way, by computing a neighborhood enrichment score.
 You can compute such score with the following function: `squidpy.gr.nhood_enrichment`.
@@ -64,7 +66,8 @@ sub-cellular observations are:
 - `../examples/graph/compute_ripley` for Ripley's statistics.
 - `../examples/graph/compute_co_occurrence` for co-occurrence score.
 
-## Spatially variable genes with spatial autocorrelation statistics
+Spatially variable genes with spatial autocorrelation statistics
+----------------------------------------------------------------
 With Squidpy we can investigate spatial variability of gene expression.
 This is an example of a function that only supports 2D data.
 `squidpy.gr.spatial_autocorr` conveniently wraps two

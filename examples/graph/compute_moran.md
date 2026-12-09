@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/examples/graph/compute_moran.html
 
-# Compute Moran's I score
+Compute Moran's I score
+========================
 
 This example shows how to compute the Moran's I global spatial
 auto-correlation statistics.

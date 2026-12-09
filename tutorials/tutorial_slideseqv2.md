@@ -1,6 +1,7 @@
 > Markdown copy of https://squidpy.scverse.org/en/stable/notebooks/tutorials/tutorial_slideseqv2.html
 
-# Analyze Slide-seqV2 data
+Analyze Slide-seqV2 data
+========================
 
 This tutorial shows how to apply Squidpy for the analysis of Slide-seqV2 data.
 
@@ -35,7 +36,8 @@ with `squidpy.pl.spatial_scatter`.
 sq.pl.spatial_scatter(adata, color="cluster", size=1, shape=None)
 ```
 
-## Neighborhood enrichment analysis
+Neighborhood enrichment analysis
+--------------------------------
 Similar to other spatial data, we can investigate spatial organization of clusters
 in a quantitative way, by computing a neighborhood enrichment score.
 You can compute such score with the following function: `squidpy.gr.nhood_enrichment`.
@@ -77,7 +79,8 @@ sq.pl.spatial_scatter(
 )
 ```
 
-## Ripley's statistics
+Ripley's statistics
+-------------------
 In addition to the neighbor enrichment score, we can further investigate spatial
 organization of cell types in tissue by means of the Ripley's statistics.
 Ripley's statistics allow analyst to evaluate whether a discrete annotation (e.g. cell-type)
@@ -109,7 +112,8 @@ sq.pl.spatial_scatter(
 )
 ```
 
-## Ligand-receptor interaction analysis
+Ligand-receptor interaction analysis
+------------------------------------
 The analysis showed above has provided us with quantitative information on
 cellular organization and communication at the tissue level.
 We might be interested in getting a list of potential candidates that might be driving
@@ -125,9 +129,9 @@ without leaving this notebook), with `squidpy.gr.ligrec`.
 Let's perform the analysis and visualize the result for three clusters of
 interest: *Polydendrocytes* and *Oligodendrocytes*.
 For the visualization, we will filter out annotations
-with low-expressed genes (with the `means_range` argument)
+with low-expressed genes (with the ``means_range`` argument)
 and decreasing the threshold
-for the adjusted p-value (with the `alpha` argument)
+for the adjusted p-value (with the ``alpha`` argument)
 Check `../examples/graph/compute_ligrec` for more details.
 
 ```python
@@ -153,7 +157,8 @@ It should be noted that this method is a pure re-implementation of the original
 permutation-based test, and therefore retains all its caveats
 and should be interpreted accordingly.
 
-## Spatially variable genes with spatial autocorrelation statistics
+Spatially variable genes with spatial autocorrelation statistics
+----------------------------------------------------------------
 Lastly, with Squidpy we can investigate spatial variability of gene expression.
 `squidpy.gr.spatial_autocorr` conveniently wraps two
 spatial autocorrelation statistics: *Moran's I* and *Geary's C**.
