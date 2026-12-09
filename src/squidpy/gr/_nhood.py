@@ -736,11 +736,8 @@ def _as_canonical_csr(adj: Any, *, key: str) -> CSBase:
         raise TypeError(f"Expected `adata.obsp[{key!r}]` to be a sparse matrix, found `{type(adj).__name__}`.")
     # CSC has `indices`/`indptr` too, but column-wise: without this the counts come out transposed
     adj = adj.tocsr()
-    # The kernels read `indices`/`indptr` only, so anything the CSR stores is counted as an edge:
-    # a stored zero (what pruning in place, `adj.data[mask] = 0`, leaves behind) and each half of a
-    # duplicated `(i, j)` entry, which scipy defines as one edge whose value is the sum. Copy before
-    # canonicalizing -- `tocsr()` hands back the caller's own matrix when it is already CSR, and
-    # `count_nonzero()` cannot be used to test for this because it sums duplicates in place.
+    # The kernels count every stored entry as an edge, so drop stored zeros and merge duplicates.
+    # Copy first: `tocsr()` returns the caller's own matrix when it is already CSR.
     if not adj.has_canonical_format or (adj.data == 0).any():
         adj = adj.copy()
         adj.sum_duplicates()
