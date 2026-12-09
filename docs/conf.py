@@ -1,13 +1,18 @@
 # -- Path setup --------------------------------------------------------------
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from functools import cache
 from importlib.metadata import metadata
+from pathlib import Path
 
 from scverse_doc.config import DEFAULTS
 from scverse_doc.registry import intersphinx
 from sphinx.application import Sphinx
+
+sys.path.insert(0, str(Path(__file__).parent))
+from build_agent_docs import alternate_link, llms_txt  # noqa: E402
 
 info = metadata("squidpy")
 project = info["Name"]
@@ -188,7 +193,19 @@ def _append_default(app, what, name, obj, options, lines) -> None:  # type: igno
         lines.append(f"Default: ``{defaults[key]!r}``")
 
 
+def _add_markdown_alternate(app, pagename, templatename, context, doctree) -> None:  # type: ignore[no-untyped-def]
+    if link := alternate_link(pagename):
+        context["metatags"] = context.get("metatags", "") + link
+
+
+def _write_llms_txt(app: Sphinx, exception: Exception | None) -> None:
+    if exception is None and app.builder.format == "html":
+        (Path(app.outdir) / "llms.txt").write_text(llms_txt())
+
+
 def setup(app: Sphinx) -> None:
+    app.connect("html-page-context", _add_markdown_alternate)
+    app.connect("build-finished", _write_llms_txt)
     app.connect("builder-inited", lambda _app: _params_defaults())
     app.connect("autodoc-process-docstring", _append_default)
     app.add_css_file("css/custom.css")
