@@ -1224,7 +1224,7 @@ class TestCpMeasure:
         off = ("texture", "granularity", "radial_distribution", "radial_zernikes", "zernike", "feret", "sizeshape")
         off += ("correlation_pearson", "correlation_costes", "correlation_manders_fold", "correlation_rwc")
         cfg = make_featurizer_config(["c0"], **dict.fromkeys(off, False))
-        df = _compute_cp_measure_features(image, labels, cfg)
+        df = _compute_cp_measure_features(image, labels, cfg, None)
         assert sorted(df.index) == [7, 2**40]
 
     # intensity has a numba kernel, so it also checks numba selection inside worker processes.
@@ -1326,17 +1326,24 @@ def _dim_uint16_sdata():
 class TestIntensityRange:
     """cp_measure input scaling (``intensity_range``)."""
 
-    def _texture(self, **kwargs):
+    @staticmethod
+    def _run(feature, prefix, **kwargs):
         result = sq.experimental.im.calculate_image_features(
             _dim_uint16_sdata(),
             image_key="img",
             labels_key="lbl",
-            features=["cp_measure:texture"],
+            features=[feature],
             drop_constant_features=False,
             inplace=False,
             **kwargs,
         )
-        return result[:, result.var_names.str.startswith("Contrast_")].X
+        return result[:, result.var_names.str.startswith(prefix)].X
+
+    def _texture(self, **kwargs):
+        return self._run("cp_measure:texture", "Contrast_", **kwargs)
+
+    def _mean(self, **kwargs):
+        return self._run("cp_measure:intensity", "Intensity_MeanIntensity", **kwargs)
 
     def test_auto_defines_texture_of_a_dim_channel(self):
         """Scaled to its own range, a dim 16-bit channel has texture in every cell."""
@@ -1348,31 +1355,14 @@ class TestIntensityRange:
         assert not np.allclose(np.nan_to_num(raw), auto)
 
     def test_intensities_on_unit_range(self):
-        result = sq.experimental.im.calculate_image_features(
-            _dim_uint16_sdata(), image_key="img", labels_key="lbl", features=["cp_measure:intensity"], inplace=False
-        )
-        mean = result[:, result.var_names.str.startswith("Intensity_MeanIntensity")].X
+        mean = self._mean()
         assert (mean >= 0).all() and (mean <= 1).all()
 
     def test_explicit_ranges(self):
         """An explicit (low, high) per channel is used as given."""
-        kwargs = {"image_key": "img", "labels_key": "lbl", "features": ["cp_measure:intensity"], "inplace": False}
-        full = sq.experimental.im.calculate_image_features(
-            _dim_uint16_sdata(), intensity_range={"dim": (0, 600)}, **kwargs
-        )
-        half = sq.experimental.im.calculate_image_features(
-            _dim_uint16_sdata(), intensity_range={"dim": (0, 300)}, **kwargs
-        )
-        mean = [r[:, r.var_names.str.startswith("Intensity_MeanIntensity")].X for r in (full, half)]
-        np.testing.assert_allclose(mean[0] * 2, mean[1], rtol=1e-4)
+        full, half = self._mean(intensity_range={"dim": (0, 600)}), self._mean(intensity_range={"dim": (0, 300)})
+        np.testing.assert_allclose(full * 2, half, rtol=1e-4)
 
     def test_missing_channel_raises(self):
         with pytest.raises(ValueError, match="no range for channel"):
-            sq.experimental.im.calculate_image_features(
-                _dim_uint16_sdata(),
-                image_key="img",
-                labels_key="lbl",
-                features=["cp_measure:intensity"],
-                intensity_range={"other": (0, 1)},
-                inplace=False,
-            )
+            self._mean(intensity_range={"other": (0, 1)})

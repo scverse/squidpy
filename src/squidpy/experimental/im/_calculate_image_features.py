@@ -368,7 +368,7 @@ def _featurize_tile(
     channel_names: list[str],
     *,
     cp_config: dict[str, Any] | None = None,
-    channel_ranges: np.ndarray | None = None,
+    channel_ranges: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> pd.DataFrame:
     """Compute all requested features for a single tile.
 
@@ -409,8 +409,8 @@ def _channel_ranges(
     image_da: xr.DataArray,
     channel_names: list[str],
     intensity_range: Literal["auto"] | dict[str, tuple[float, float]] | None,
-) -> np.ndarray | None:
-    """Per-channel ``(low, high)`` intensities, shape ``(C, 2)``, that cp_measure's input is scaled to 0-1 by.
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Per-channel ``(low, 1 / (high - low))``, each shaped ``(C, 1, 1)``, that scale cp_measure's input to 0-1.
 
     ``"auto"`` takes 0 and the 99.9th percentile of each channel, from a strided sample of about a million pixels
     of the whole image, so that every tile is scaled the same way.
@@ -418,12 +418,11 @@ def _channel_ranges(
     if intensity_range is None:
         return None
     if isinstance(intensity_range, str):
-        if intensity_range != "auto":
-            raise ValueError(f"`intensity_range` must be 'auto', a mapping or None, got {intensity_range!r}.")
+        normalize_choice(intensity_range, ("auto",), name="intensity_range")
         h, w = yx_size(image_da)
         step = max(1, int(np.sqrt(h * w / 1e6)))
-        # reads every chunk once; a fraction of the cost of the featurization itself
-        sample = np.asarray(image_da.isel(y=slice(None, None, step), x=slice(None, None, step)).values)
+        # ponytail: the strided read decompresses every chunk once; sample a coarse pyramid level if this shows up
+        sample = image_da.isel(y=slice(None, None, step), x=slice(None, None, step)).values
         high = np.percentile(sample.reshape(sample.shape[0], -1), 99.9, axis=1)
         low = np.zeros_like(high)
     else:
@@ -432,23 +431,26 @@ def _channel_ranges(
             raise ValueError(f"`intensity_range` has no range for channel(s) {missing}.")
         low, high = np.array([intensity_range[c] for c in channel_names], dtype=float).T
     high = np.where(high > low, high, low + 1)  # an empty channel stays at 0
-    return np.stack([low, high], axis=1).astype(np.float32)
+    return low[:, None, None].astype(np.float32), (1 / (high - low))[:, None, None].astype(np.float32)
 
 
 def _compute_cp_measure_features(
     tile_image: np.ndarray,
     tile_labels: np.ndarray,
     cp_config: dict[str, Any],
-    channel_ranges: np.ndarray | None = None,
+    channel_ranges: tuple[np.ndarray, np.ndarray] | None,
 ) -> pd.DataFrame:
     """cp_measure features for a tile, indexed by original label ID.
 
     Columns keep cp_measure's raw CellProfiler names (CamelCase / ``__channel``). With ``channel_ranges``
-    (from :func:`_channel_ranges`) the tile is first scaled to 0-1 per channel, as CellProfiler expects.
+    (from :func:`_channel_ranges`) the tile is first scaled to 0-1 per channel.
     """
     if channel_ranges is not None:
-        low, high = channel_ranges[:, 0, None, None], channel_ranges[:, 1, None, None]
-        tile_image = np.clip((tile_image.astype(np.float32) - low) / (high - low), 0, 1)
+        low, inv = channel_ranges
+        tile_image = tile_image.astype(np.float32)  # one buffer, scaled in place
+        tile_image -= low
+        tile_image *= inv
+        np.clip(tile_image, 0, 1, out=tile_image)
     # The accelerator is cp_measure process-global state and worker processes start on the numpy
     # default, so select numba in the process that featurizes.
     cp_measure.set_accelerator("numba")
@@ -1226,11 +1228,7 @@ def calculate_image_features(
         else None
     )
     # one intensity range per channel for the whole image, so that every tile is scaled alike
-    channel_ranges = (
-        _channel_ranges(image_da, channel_names, intensity_range)
-        if cp_config is not None and image_da is not None
-        else None
-    )
+    channel_ranges = _channel_ranges(image_da, channel_names, intensity_range) if cp_config is not None else None
 
     # --- Warmup: compute centroids without materializing full arrays ---
     cell_info = _compute_centroids(labels_da)
