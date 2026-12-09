@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 import anndata as ad
+import cp_measure
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -441,11 +442,17 @@ def _compute_cp_measure_features(
     if channel_ranges is not None:
         low, high = channel_ranges[:, 0, None, None], channel_ranges[:, 1, None, None]
         tile_image = np.clip((tile_image.astype(np.float32) - low) / (high - low), 0, 1)
-    # cp_measure assumes dense 1..N IDs and index-errors on sparse IDs.
+    # The accelerator is cp_measure process-global state and worker processes start on the numpy
+    # default, so select numba in the process that featurizes.
+    cp_measure.set_accelerator("numba")
+    # cp_measure assumes dense 1..N IDs and index-errors on sparse IDs. intp because cp_measure 0.4.2
+    # crashes on uint64 masks.
     contiguous_labels, _, inverse = relabel_sequential(tile_labels)
+    contiguous_labels = contiguous_labels.astype(np.intp, copy=False)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        data, columns, rows = featurize(tile_image, contiguous_labels[np.newaxis, :, :], cp_config)
+        # Batched API: image (B, C, Y, X), masks (B, M, Y, X).
+        data, columns, rows = featurize(tile_image[np.newaxis], contiguous_labels[np.newaxis, np.newaxis], cp_config)
     if data.shape[0] == 0:
         return pd.DataFrame()
     row_labels = [int(inverse[r[2]]) for r in rows[: data.shape[0]]]

@@ -1197,13 +1197,45 @@ class TestCpMeasure:
                 sdata, image_key="img", labels_key="lbl", features=["cp_measure:correlation"], inplace=False
             )
 
-    def test_cpmeasure_n_jobs_equivalence(self, sdata_synthetic):
+    def test_cpmeasure_uses_numba_backend(self, sdata_synthetic):
+        """Featurizing selects cp_measure's numba backend in the process that runs the tile."""
+        from cp_measure.bulk import get_core_measurements
+
+        sq.experimental.im.calculate_image_features(
+            sdata_synthetic,
+            image_key="test_img",
+            labels_key="test_labels",
+            features=["cp_measure:intensity"],
+            inplace=False,
+        )
+        # n_jobs=1 featurizes in this process, so cp_measure now dispatches to its numba kernels.
+        assert "numba" in get_core_measurements()["intensity"].__module__
+
+    def test_cpmeasure_uint64_labels(self):
+        """uint64 label masks keep their original IDs (cp_measure 0.4.2 rejects uint64 itself)."""
+        from cp_measure.featurizer import make_featurizer_config
+
+        from squidpy.experimental.im._calculate_image_features import _compute_cp_measure_features
+
+        labels = np.zeros((40, 40), dtype=np.uint64)
+        labels[5:15, 5:15] = 7
+        labels[20:35, 20:35] = 2**40
+        image = np.random.default_rng(0).random((1, 40, 40))
+        off = ("texture", "granularity", "radial_distribution", "radial_zernikes", "zernike", "feret", "sizeshape")
+        off += ("correlation_pearson", "correlation_costes", "correlation_manders_fold", "correlation_rwc")
+        cfg = make_featurizer_config(["c0"], **dict.fromkeys(off, False))
+        df = _compute_cp_measure_features(image, labels, cfg)
+        assert sorted(df.index) == [7, 2**40]
+
+    # intensity has a numba kernel, so it also checks numba selection inside worker processes.
+    @pytest.mark.parametrize("feature", ["cp_measure:sizeshape", "cp_measure:intensity"])
+    def test_cpmeasure_n_jobs_equivalence(self, sdata_synthetic, feature):
         """cp_measure on a real LocalCluster (n_jobs>1) matches serial output."""
         # Small tile_size -> multiple tiles -> n_jobs>1 forks worker processes.
         kw = {
             "image_key": "test_img",
             "labels_key": "test_labels",
-            "features": ["cp_measure:sizeshape"],
+            "features": [feature],
             "tile_size": 64,
             "inplace": False,
         }
