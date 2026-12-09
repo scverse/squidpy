@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import warnings
 from typing import Any, Literal
 
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
 from pandas.testing import assert_frame_equal
@@ -208,7 +210,7 @@ def test_co_occurrence_matches_brute_force(adata: AnnData):
     np.fill_diagonal(d2, np.inf)
     pair = labs[:, None] * k + labs[None, :]
     counts = np.stack([np.bincount(pair[d2 <= t * t], minlength=k * k).reshape(k, k) for t in interval[1:]], axis=-1)
-    np.testing.assert_array_equal(_occur_count(xy, interval[1:], labs, k), counts)
+    np.testing.assert_array_equal(_occur_count(xy, interval[1:], labs, k, 1), counts)
 
     assert occ.shape == (k, k, len(interval) - 1)
     assert not occ[0].any() and not occ[:, 0].any()
@@ -219,8 +221,37 @@ def test_co_occurrence_matches_brute_force(adata: AnnData):
     np.testing.assert_allclose(occ, np.nan_to_num(expected, nan=0.0, posinf=0.0))
 
 
+def test_co_occurrence_n_jobs(adata: AnnData, monkeypatch: pytest.MonkeyPatch):
+    pool_sizes = []
+
+    def thread_map(fn, items, *, n_jobs):
+        pool_sizes.append(n_jobs)
+        return [fn(item) for item in items]
+
+    serial, _ = co_occurrence(adata, cluster_key="leiden", copy=True, n_jobs=1)
+    monkeypatch.setattr("squidpy.gr._ppatterns.thread_map", thread_map)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always", FutureWarning)
+        parallel, _ = co_occurrence(adata, cluster_key="leiden", copy=True, n_jobs=2)
+    assert len(record) == 0
+    assert set(pool_sizes) == {2}
+    np.testing.assert_array_equal(serial, parallel)
+
+
+def test_co_occurrence_translation_invariant():
+    # at x ~ 1e7 float32 spacing is 1: 10.3 would round to 10 and cross the 10.2 cutoff
+    xy = np.array([[0, 0], [10.3, 0], [0, 5], [30, 0]])
+    obs = pd.DataFrame({"cell_type": pd.Categorical(["a", "a", "b", "b"])})
+    adata = AnnData(np.zeros((4, 1)), obs=obs, obsm={Key.obsm.spatial: xy})
+    interval = np.array([0, 10.2, 20])
+    occ, _ = co_occurrence(adata, cluster_key="cell_type", interval=interval, copy=True)
+    adata.obsm[Key.obsm.spatial] = xy + [1e7, 0]
+    shifted, _ = co_occurrence(adata, cluster_key="cell_type", interval=interval, copy=True)
+    np.testing.assert_allclose(shifted, occ)
+
+
 def test_co_occurrence_missing_labels_raise(adata: AnnData):
-    # a missing label has code -1, which the kernel would count as a phantom cluster
+    # code -1 matches no category, so those cells would otherwise be dropped silently
     adata.obs["leiden"] = adata.obs["leiden"].copy()
     adata.obs.loc[adata.obs_names[:3], "leiden"] = np.nan
     with pytest.raises(ValueError, match=r"contains missing values"):

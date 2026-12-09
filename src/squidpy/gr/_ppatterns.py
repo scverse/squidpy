@@ -304,15 +304,14 @@ def _score_helper(
     return score_perms
 
 
-def _occur_count(spatial: NDArrayA, thresholds: NDArrayA, labs: NDArrayA, k: int) -> NDArrayA:
+def _occur_count(spatial: NDArrayA, thresholds: NDArrayA, labs: NDArrayA, k: int, n_jobs: int) -> NDArrayA:
     """Count ordered pairs ``i != j`` with ``|x_i - x_j| <= thresholds[r]``, per label pair and threshold.
 
     One KD-tree per label and dual-tree counting (:meth:`scipy.spatial.cKDTree.count_neighbors`):
     memory stays linear in the number of points, and groups of points entirely within, or entirely
     beyond, a radius are counted at once instead of pair by pair. Tree builds and label pairs run in
-    a thread pool sized like squidpy's numba kernels (``NUMBA_NUM_THREADS``), so one setting caps both.
+    ``n_jobs`` threads (both release the GIL).
     """
-    n_jobs = get_n_numba_threads(None)
     trees = thread_map(lambda c: cKDTree(spatial[labs == c]), range(k), n_jobs=n_jobs)
     pairs = [(a, b) for a in range(k) for b in range(a, k)]  # counts are symmetric in the label pair
 
@@ -336,32 +335,9 @@ def _occur_prob(counts: NDArrayA) -> NDArrayA:
     return np.nan_to_num(occ, nan=0.0, posinf=0.0)
 
 
-def _co_occurrence_helper(spatial: NDArrayA, v_radium: NDArrayA, labs: NDArrayA, k: int) -> NDArrayA:
-    """
-    Co-occurrence probabilities of every label pair at every distance threshold.
-
-    Parameters
-    ----------
-    spatial : np.ndarray, float64
-         ``(n, 2)`` coordinates.
-    v_radium : np.ndarray, float64
-         Interval edges in ascending order. ``v_radium[0]`` is ignored; the thresholds are ``v_radium[1:]``.
-    labs : np.ndarray
-         Category codes in ``0..k-1``.
-    k
-         Number of categories, used or not.
-
-    Returns
-    -------
-    occ_prob : np.ndarray
-         A 3D array of shape (k, k, len(v_radium)-1) containing the co-occurrence probabilities.
-    """
-    return _occur_prob(_occur_count(spatial, v_radium[1:], labs, k))
-
-
 @d.dedent
 @old_positionals("cluster_key", "spatial_key", "interval", "copy")
-@deprecated_params({"n_splits": "1.10.0", "n_jobs": "1.10.0", "backend": "1.10.0", "show_progress_bar": "1.10.0"})
+@deprecated_params({"n_splits": "1.10.0", "backend": "1.10.0", "show_progress_bar": "1.10.0"})
 def co_occurrence(
     adata: AnnData | SpatialData,
     *,
@@ -370,6 +346,7 @@ def co_occurrence(
     interval: int | NDArrayA = 50,
     copy: bool = False,
     table_key: str | None = None,
+    n_jobs: int | None = None,
 ) -> tuple[NDArrayA, NDArrayA] | None:
     """
     Compute co-occurrence probability of clusters.
@@ -384,6 +361,7 @@ def co_occurrence(
         Distances interval at which co-occurrence is computed. If :class:`int`, uniformly spaced interval
         of the given size will be used.
     %(copy)s
+    %(n_jobs_threads)s
 
     Returns
     -------
@@ -400,7 +378,7 @@ def co_occurrence(
     _assert_categorical_obs(adata, key=cluster_key)
     _assert_spatial_basis(adata, key=spatial_key)
 
-    spatial = adata.obsm[spatial_key].astype(fp)
+    spatial = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
     original_clust = adata.obs[cluster_key]
     labs = original_clust.cat.codes.to_numpy().astype(ip)
     if (labs < 0).any():
@@ -409,14 +387,18 @@ def co_occurrence(
     # create intervals thresholds
     if isinstance(interval, int):
         thresh_min, thresh_max = _find_min_max(spatial)
-        interval = np.linspace(thresh_min, thresh_max, num=interval, dtype=fp)
+        interval = np.linspace(thresh_min, thresh_max, num=interval, dtype=np.float64)
     else:
-        interval = np.array(sorted(interval), dtype=fp, copy=True)
+        interval = np.array(sorted(interval), dtype=np.float64, copy=True)
     if len(interval) <= 1:
         raise ValueError(f"Expected interval to be of length `>= 2`, found `{len(interval)}`.")
 
-    out = _co_occurrence_helper(spatial[:, :2], interval, labs, len(original_clust.cat.categories))
-    start = logg.info(f"Calculating co-occurrence probabilities for `{len(interval)}` intervals")
+    n_jobs = get_n_numba_threads(n_jobs)
+    start = logg.info(
+        f"Calculating co-occurrence probabilities for `{len(interval)}` intervals using `{n_jobs}` thread(s)"
+    )
+    k = len(original_clust.cat.categories)
+    out = _occur_prob(_occur_count(spatial[:, :2], interval[1:], labs, k, n_jobs))
 
     if copy:
         logg.info("Finish", time=start)
