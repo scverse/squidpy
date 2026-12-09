@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from functools import cache
 from pathlib import Path
 
 BASE = "https://scverse.org/squidpy"
@@ -19,8 +20,22 @@ SECTIONS = {"Tutorials": "tutorials", "Examples": "examples"}
 MAX_OUTPUT_LINES = 20
 
 
+# ImageContainer is replaced in squidpy 2.0, so notebooks built on it would teach agents an outdated API
+LEGACY_API = ("ImageContainer", "sq.im.", "squidpy.im")
+
+
 def _notebooks() -> dict[str, list[Path]]:
-    return {title: sorted((NOTEBOOKS / sub).rglob("*.ipynb")) for title, sub in SECTIONS.items()}
+    return {
+        title: [
+            p for p in sorted((NOTEBOOKS / sub).rglob("*.ipynb")) if not any(s in p.read_text() for s in LEGACY_API)
+        ]
+        for title, sub in SECTIONS.items()
+    }
+
+
+@cache
+def _published() -> frozenset[str]:
+    return frozenset(str(p.relative_to(NOTEBOOKS).with_suffix("")) for ps in _notebooks().values() for p in ps)
 
 
 def _output_text(out: dict) -> str | None:
@@ -86,9 +101,7 @@ def llms_txt() -> str:
 def alternate_link(pagename: str) -> str | None:
     """``<link rel="alternate">`` pointing an HTML notebook page to its Markdown copy."""
     rel = pagename.removeprefix("notebooks/")
-    if rel == pagename or not rel.startswith(tuple(f"{s}/" for s in SECTIONS.values())) or rel.endswith("/index"):
-        return None
-    return f'<link rel="alternate" type="text/markdown" href="{BASE}/{rel}.md">'
+    return f'<link rel="alternate" type="text/markdown" href="{BASE}/{rel}.md">' if rel in _published() else None
 
 
 def main(outdir: Path) -> None:
