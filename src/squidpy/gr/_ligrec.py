@@ -159,8 +159,9 @@ class PermutationTestABC(ABC):
         complex_policy
             Policy on how to handle complexes. Valid options are:
 
-                - `'min'` - select gene with the minimum average expression. This is the same as in
-                  :cite:`cellphonedb`.
+                - `'min'` - select the gene with the minimum average expression over all cells, once per
+                  complex. Note that :cite:`cellphonedb` instead takes the minimum per cluster and per
+                  permutation, so means and p-values of complexes can differ.
                 - `'all'` - select all possible combinations between `{src!r}` and `{tgt!r}` complexes.
 
         Returns
@@ -407,8 +408,9 @@ class PermutationTestABC(ABC):
         complex_policy
             Policy on how to handle complexes. Valid options are:
 
-                - `'min'` - select gene with the minimum average expression. This is the same as in
-                  :cite:`cellphonedb`.
+                - `'min'` - select the gene with the minimum average expression over all cells, once per
+                  complex. Note that :cite:`cellphonedb` instead takes the minimum per cluster and per
+                  permutation, so means and p-values of complexes can differ.
                 - `'all'` - select all possible combinations between `{src!r}` and `{tgt!r}` complexes.
 
         Returns
