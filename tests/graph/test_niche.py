@@ -1073,6 +1073,8 @@ def test_key_added_defaults_reproduce_the_derived_names():
 
 
 @pytest.mark.timeout(120)
+# pynndescent's numba kernels compile on first use, which can exceed the default timeout on slow runners
+@pytest.mark.timeout(600)
 def test_leiden_clusterer_caps_scanpy_n_jobs_to_numba_threads(monkeypatch):
     # >=8192 cells so scanpy uses pynndescent, which passes settings.n_jobs to numba.set_num_threads
     import numba
