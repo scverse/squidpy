@@ -2,6 +2,8 @@
 
 The copies are served from https://scverse.org/squidpy/ (GitHub Pages behind the scverse Cloudflare),
 so agent requests show up in the scverse.org traffic analytics. The HTML docs stay on Read the Docs.
+Only the notebooks listed in ``DESCRIPTIONS`` are published. After changing them, rerun the script and
+push ``<outdir>`` to the ``gh-pages`` branch, so the links in the docs' ``llms.txt`` keep working.
 
 Usage: ``python docs/build_agent_docs.py <outdir>``
 """
@@ -12,18 +14,16 @@ import json
 import re
 import sys
 from functools import cache
+from itertools import pairwise
 from pathlib import Path
 
 BASE = "https://scverse.org/squidpy"
 HTML = "https://squidpy.scverse.org/en/stable"
 NOTEBOOKS = Path(__file__).parent / "notebooks"
-SECTIONS = {"Tutorials": "tutorials", "Examples": "examples"}
+SECTIONS = ("tutorials", "examples")
 
-
-# ImageContainer is replaced in squidpy 2.0, so notebooks built on it would teach agents an outdated API
-LEGACY_API = ("ImageContainer", "sq.im.", "squidpy.im")
-
-# What each notebook does and which functions it uses, so that an agent can pick the right one from llms.txt
+# The published notebooks, with what each does and which functions it uses, so an agent can pick from llms.txt.
+# Notebooks built on ImageContainer are left out, because squidpy 2.0 replaces that API.
 DESCRIPTIONS = {
     "tutorials/tutorial_fouri": "Spatial analysis of single-cell 4i (iterative indirect immunofluorescence imaging) data from `sq.datasets.four_i()`. Builds a spatial neighbors graph and computes neighborhood enrichment, the cluster interaction matrix and Moran's I with `sq.gr.nhood_enrichment`, `sq.gr.interaction_matrix` and `sq.gr.spatial_autocorr`.",
     "tutorials/tutorial_imc": "Spatial analysis of Imaging Mass Cytometry data of breast cancer (Jackson et al. 2020) from `sq.datasets.imc()`. Covers the spatial neighbors graph, centrality scores, the interaction matrix, neighborhood enrichment and co-occurrence across distances, with the matching `sq.pl` plots.",
@@ -51,18 +51,9 @@ DESCRIPTIONS = {
 }
 
 
-def _notebooks() -> dict[str, list[Path]]:
-    return {
-        title: [
-            p for p in sorted((NOTEBOOKS / sub).rglob("*.ipynb")) if not any(s in p.read_text() for s in LEGACY_API)
-        ]
-        for title, sub in SECTIONS.items()
-    }
-
-
 @cache
-def _published() -> frozenset[str]:
-    return frozenset(str(p.relative_to(NOTEBOOKS).with_suffix("")) for ps in _notebooks().values() for p in ps)
+def _load(rel: str) -> dict:
+    return json.loads((NOTEBOOKS / f"{rel}.ipynb").read_text())
 
 
 # Sphinx-only syntax in the notebooks, rewritten to plain Markdown
@@ -70,7 +61,6 @@ ROLE = re.compile(r"\{(?:func|class|attr|meth|mod|doc|data|obj|ref|math)\}`~?([^
 CITE = re.compile(r"\{cite(?::\w+)?\}`([^`]+)`")
 AUTHOR_YEAR = re.compile(r"([A-Za-z]+?)(\d{4})")
 RST_LINK = re.compile(r"`([^`<]+?)\s*<(https?://[^>]+)>`__?")
-RST_HEADING = re.compile(r"^(\S.*)\n([=\-~])\2{2,}[ \t]*$", re.M)
 FENCE = re.compile(r"^:::[ \t]*(?:\{(\w+)\})?[ \t]*$", re.M)
 ADMONITIONS = {"seealso": "See also:", "note": "Note:", "warning": "Warning:"}
 # boilerplate that is stale or meaningless outside the rendered notebook
@@ -91,11 +81,8 @@ def _citation(m: re.Match[str]) -> str:
 def _clean_markdown(src: str) -> str:
     src = "\n\n".join(par for par in src.split("\n\n") if not any(d in par for d in DROP_PARAGRAPHS))
     src = CITE.sub(_citation, src)
-    src = re.sub(r"^\.\. math::\n", "", src, flags=re.M)
-    src = re.sub(r"(?<!`)``(?!`)", "`", src)  # RST literals
     src = ROLE.sub(r"`\1`", src)
     src = RST_LINK.sub(r"[\1](\2)", src)
-    src = RST_HEADING.sub(lambda m: ("# " if m[2] == "=" else "## ") + m[1], src)
     if FENCE.search(src):  # admonition bodies are indented, which Markdown would read as a code block
         src = re.sub(r"^ {4}(?=\S)", "", FENCE.sub(lambda m: ADMONITIONS.get(m[1] or "", ""), src), flags=re.M)
     src = re.sub(r"^!\[.*\n?", "", src, flags=re.M)  # images are not copied
@@ -115,8 +102,8 @@ def _output_text(out: dict) -> str | None:
         line[:MAX_LINE] for line in ANSI.sub("", "".join(text or "")).splitlines() if not NOISE_OUTPUT.search(line)
     ]
     if any(line.endswith("\\") for line in lines):  # pandas wrapped a wide table: keep the first block
-        lines = lines[: lines.index("")] if "" in lines else lines
-        lines = [line.rstrip(" \\") for line in lines] + ["..."]
+        head = lines[: lines.index("")] if "" in lines else lines
+        lines = [line.rstrip(" \\") for line in head] + ["..."]
     if len(lines) > MAX_OUTPUT_LINES:
         lines = [*lines[:MAX_OUTPUT_LINES], "..."]
     return "\n".join(lines).strip("\n") or None
@@ -135,22 +122,18 @@ def to_markdown(nb: dict, rel: str) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def _title_and_summary(nb: dict) -> tuple[str, str]:
+def _title(nb: dict) -> str:
     lines = [
         line.strip() for c in nb["cells"] if c["cell_type"] == "markdown" for line in "".join(c["source"]).splitlines()
     ]
     # notebooks mix Markdown headings (`# Title`) and RST ones (`Title` underlined with `===`)
-    title = next(
-        (line.lstrip("# ") if line.startswith("# ") else line)
-        for line, below in zip(lines, [*lines[1:], ""], strict=True)
-        if line.startswith("# ") or (line and below and set(below) == {"="})
+    return _clean_markdown(
+        next(
+            line.removeprefix("# ")
+            for line, below in pairwise([*lines, ""])
+            if line.startswith("# ") or (line and set(below) == {"="})
+        )
     )
-    summary = next(
-        line
-        for line in lines
-        if line and line != title and not line.startswith(("#", "!", "<")) and set(line) - set("=-~")
-    )
-    return _clean_markdown(title), summary[:200]
 
 
 def llms_txt() -> str:
@@ -163,12 +146,13 @@ def llms_txt() -> str:
         "Most `sq.gr` functions need a spatial graph from `sq.gr.spatial_neighbors` first, and write their results to"
         " `adata.uns` or `adata.obsp`. Most have a plot of the same name in `sq.pl`, e.g. `sq.pl.nhood_enrichment`.",
     ]
-    for section, paths in _notebooks().items():
-        out += ["", f"## {section}", ""]
-        for path in paths:
-            title, summary = _title_and_summary(json.loads(path.read_text()))
-            rel = path.relative_to(NOTEBOOKS).with_suffix("")
-            out.append(f"- [{title}]({BASE}/{rel}.md): {DESCRIPTIONS.get(str(rel), summary)}")
+    for section in SECTIONS:
+        out += ["", f"## {section.capitalize()}", ""]
+        out += [
+            f"- [{_title(_load(rel))}]({BASE}/{rel}.md): {desc}"
+            for rel, desc in DESCRIPTIONS.items()
+            if rel.startswith(f"{section}/")
+        ]
     out += ["", "## Optional", "", f"- [API reference]({HTML}/api.html)"]
     return "\n".join(out) + "\n"
 
@@ -176,16 +160,14 @@ def llms_txt() -> str:
 def alternate_link(pagename: str) -> str | None:
     """``<link rel="alternate">`` pointing an HTML notebook page to its Markdown copy."""
     rel = pagename.removeprefix("notebooks/")
-    return f'<link rel="alternate" type="text/markdown" href="{BASE}/{rel}.md">' if rel in _published() else None
+    return f'<link rel="alternate" type="text/markdown" href="{BASE}/{rel}.md">' if rel in DESCRIPTIONS else None
 
 
 def main(outdir: Path) -> None:
-    for paths in _notebooks().values():
-        for path in paths:
-            rel = path.relative_to(NOTEBOOKS).with_suffix("")
-            target = outdir / f"{rel}.md"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(to_markdown(json.loads(path.read_text()), str(rel)))
+    for rel in DESCRIPTIONS:
+        target = outdir / f"{rel}.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(to_markdown(_load(rel), rel))
     (outdir / "llms.txt").write_text(llms_txt())
 
 
