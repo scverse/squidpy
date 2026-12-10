@@ -92,7 +92,7 @@ def spatial_autocorr(
     use_raw: bool = False,
     copy: bool = False,
     n_jobs: int | None = None,
-    working_memory: int | str | None = None,
+    working_memory: int | None = None,
     show_progress_bar: bool = True,
     table_key: str | None = None,
 ) -> pd.DataFrame | None:
@@ -177,11 +177,11 @@ def spatial_autocorr(
         Called from a thread other than the main thread, such as a thread pool or the threaded scheduler
         of dask, the computation runs on that thread alone.
     working_memory
-        Memory for the buffers that a larger budget makes faster, as an int (bytes) or a str such as ``"2GiB"``.
+        Bytes for the buffers that a larger budget makes faster.
         Half of it holds a block of features and the rest a batch of permutations.
         With `None`, the blocks hold up to 384 MiB and the batches 128 permutations, which takes about 1 KiB
         per cell. For example, Moran's I of 100 genes on 8.7M cells with 100 permutations peaks at about
-        10 GiB with `None` and at 4.5 GiB with ``"1GiB"``. For large data, pass a budget such as ``"2GiB"``.
+        10 GiB with `None` and at 4.5 GiB with ``2**30``. For large data, pass a budget such as ``2 * 2**30``.
         The results don't depend on it. See ``fast_array_utils.graph.morans_i`` for details.
     show_progress_bar
         Whether to show a progress bar over the permutations. It advances once per batch of up to 128

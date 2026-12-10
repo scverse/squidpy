@@ -51,7 +51,7 @@ dependencies = [
   "dask-image>=0.5",
   "docrep>=0.3.1",
   # `types.HasArrayNamespace`, `graph` (scverse/fast-array-utils#252); pinned until a release
-  "fast-array-utils[accel] @ git+https://github.com/timtreis/fast-array-utils@67b472547e700dc6c9c333ab0560bf35febfe875",
+  "fast-array-utils[accel] @ git+https://github.com/timtreis/fast-array-utils@bf518e63ba4c83ce0d8ed545ecad6fd6ee2e34de",
   "fsspec>=2021.11",
   "imagecodecs>=2025.8.2,<2026",
   "legacy-api-wrap>=1.5",                                                                                                # keyword-only args keep accepting old positional calls (#1288)
