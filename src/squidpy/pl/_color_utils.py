@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, TypeAlias, Union
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -11,11 +11,11 @@ from anndata import AnnData
 from cycler import Cycler, cycler
 from matplotlib.colors import ListedColormap, to_hex, to_rgba
 from scanpy import logging as logg
-from scanpy.plotting._utils import add_colors_for_categorical_sample_annotation
 
+from squidpy._compat import add_colors_for_categorical_sample_annotation
 from squidpy._constants._pkg_constants import Key
 
-Palette_t: TypeAlias = str | ListedColormap | None
+type Palette_t = str | ListedColormap | None
 
 
 def _maybe_set_colors(
@@ -34,6 +34,7 @@ def _maybe_set_colors(
 
 def _get_palette(
     adata: AnnData,
+    *,
     cluster_key: str | None,
     categories: Sequence[Any],
     palette: Palette_t = None,

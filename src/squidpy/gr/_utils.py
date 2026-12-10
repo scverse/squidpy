@@ -2,144 +2,56 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Sequence
+from collections.abc import Sequence
 from contextlib import contextmanager
-from importlib.metadata import version
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
-import pandas as pd
 from anndata import AnnData
 from anndata.utils import make_index_unique
-from packaging.version import Version
-from pandas import CategoricalDtype
+from pandas import CategoricalDtype, Series
 from pandas.api.types import infer_dtype
 from scanpy import logging as logg
-from scipy.sparse import csc_matrix, csr_matrix, issparse, spmatrix
+from scipy.sparse import csc_matrix, csr_matrix, spmatrix
+from spatialdata import SpatialData
 
+from squidpy._compat import ArrayView, SparseCSCView, SparseCSRView
 from squidpy._docs import d
-from squidpy._utils import NDArrayA, _unique_order_preserving
-
-CAN_USE_SPARSE_ARRAY = Version(version("anndata")) >= Version("0.11.0rc1")
-if CAN_USE_SPARSE_ARRAY:
-    from anndata._core.views import ArrayView
-    from anndata._core.views import SparseCSCMatrixView as SparseCSCView
-    from anndata._core.views import SparseCSRMatrixView as SparseCSRView
-else:
-    from anndata._core.views import ArrayView, SparseCSCView, SparseCSRView
+from squidpy._utils import NDArrayA
+from squidpy._validators import assert_non_empty_sequence
 
 
-def _check_tuple_needles(
-    needles: Sequence[tuple[Any, Any]],
-    haystack: Sequence[Any],
-    msg: str,
-    reraise: bool = True,
-) -> Sequence[tuple[Any, Any]]:
-    filtered = []
+def extract_adata_if_sdata(adata: AnnData | SpatialData, *, table_key: str | None = None) -> AnnData:
+    """Resolve a :class:`~spatialdata.SpatialData` to an :class:`~anndata.AnnData`.
 
-    for needle in needles:
-        if not isinstance(needle, Sequence):
-            raise TypeError(f"Expected a `Sequence`, found `{type(needle).__name__}`.")
-        if len(needle) != 2:
-            raise ValueError(f"Expected a `tuple` of length `2`, found `{len(needle)}`.")
-        a, b = needle
-
-        if a not in haystack:
-            if reraise:
-                raise ValueError(msg.format(a))
-            else:
-                continue
-        if b not in haystack:
-            if reraise:
-                raise ValueError(msg.format(b))
-            else:
-                continue
-
-        filtered.append((a, b))
-
-    return filtered
-
-
-# modified from pandas' source code
-def _create_sparse_df(
-    data: NDArrayA | spmatrix,
-    index: pd.Index | None = None,
-    columns: Sequence[Any] | None = None,
-    fill_value: float = 0,
-) -> pd.DataFrame:
-    """
-    Create a new DataFrame from a scipy sparse matrix or numpy array.
-
-    This is the original :mod:`pandas` implementation with 2 differences:
-
-        - allow creation also from :class:`numpy.ndarray`
-        - expose ``fill_values``
+    If *adata* is already an :class:`~anndata.AnnData` it is returned as-is.
+    When a :class:`~spatialdata.SpatialData` is passed, *table_key* is required
+    and looked up via ``sdata.tables[table_key]``.
 
     Parameters
     ----------
-    data
-        Must be convertible to CSC format.
-    index
-        Row labels to use.
-    columns
-        Column labels to use.
+    adata
+        An :class:`~anndata.AnnData` or :class:`~spatialdata.SpatialData`.
+    table_key
+        Key in :attr:`spatialdata.SpatialData.tables` where the table is stored.
+        Only used when *adata* is a :class:`~spatialdata.SpatialData`.
 
     Returns
     -------
-    Each column of the DataFrame is stored as a :class:`arrays.SparseArray`.
+    The resolved :class:`~anndata.AnnData`.
     """
-    from pandas._libs.sparse import IntIndex
-    from pandas.core.arrays.sparse.accessor import (
-        SparseArray,
-        SparseDtype,
-        SparseFrameAccessor,
-    )
-
-    if not issparse(data):
-        pred = (lambda col: ~np.isnan(col)) if np.isnan(fill_value) else (lambda col: ~np.isclose(col, fill_value))
-        dtype = SparseDtype(data.dtype, fill_value=fill_value)
-        n_rows, n_cols = data.shape
-        arrays = []
-
-        for i in range(n_cols):
-            mask = pred(data[:, i])
-            idx = IntIndex(n_rows, np.where(mask)[0], check_integrity=False)
-            arr = SparseArray._simple_new(data[mask, i], idx, dtype)
-            arrays.append(arr)
-
-        return pd.DataFrame._from_arrays(arrays, columns=columns, index=index, verify_integrity=False)
-
-    if TYPE_CHECKING:
-        assert isinstance(data, spmatrix)
-    data = data.tocsc()
-    sort_indices = True
-
-    data = data.tocsc()
-    index, columns = SparseFrameAccessor._prep_index(data, index, columns)
-    n_rows, n_columns = data.shape
-    # We need to make sure indices are sorted, as we create
-    # IntIndex with no input validation (i.e. check_integrity=False ).
-    # Indices may already be sorted in scipy in which case this adds
-    # a small overhead.
-    if sort_indices:
-        data.sort_indices()
-
-    indices = data.indices
-    indptr = data.indptr
-    array_data = data.data
-    dtype = SparseDtype(array_data.dtype, fill_value=fill_value)
-    arrays = []
-
-    for i in range(n_columns):
-        sl = slice(indptr[i], indptr[i + 1])
-        idx = IntIndex(n_rows, indices[sl], check_integrity=False)
-        arr = SparseArray._simple_new(array_data[sl], idx, dtype)
-        arrays.append(arr)
-
-    return pd.DataFrame._from_arrays(arrays, columns=columns, index=index, verify_integrity=False)
+    if isinstance(adata, SpatialData):
+        if table_key is None:
+            raise TypeError("missing required keyword-only argument: 'table_key'")
+        if table_key not in adata.tables:
+            raise ValueError(
+                f"Table {table_key!r} not found in SpatialData. Available tables: {list(adata.tables.keys())}"
+            )
+        return adata.tables[table_key]
+    return adata
 
 
-def _assert_categorical_obs(adata: AnnData, key: str) -> None:
+def _assert_categorical_obs(adata: AnnData, *, key: str) -> None:
     if key not in adata.obs:
         raise KeyError(f"Cluster key `{key}` not found in `adata.obs`.")
 
@@ -147,7 +59,7 @@ def _assert_categorical_obs(adata: AnnData, key: str) -> None:
         raise TypeError(f"Expected `adata.obs[{key!r}]` to be `categorical`, found `{infer_dtype(adata.obs[key])}`.")
 
 
-def _assert_connectivity_key(adata: AnnData, key: str) -> None:
+def _assert_connectivity_key(adata: AnnData, *, key: str) -> None:
     if key not in adata.obsp:
         key_added = key.replace("_connectivities", "")
         raise KeyError(
@@ -156,46 +68,9 @@ def _assert_connectivity_key(adata: AnnData, key: str) -> None:
         )
 
 
-def _assert_spatial_basis(adata: AnnData, key: str) -> None:
+def _assert_spatial_basis(adata: AnnData, *, key: str) -> None:
     if key not in adata.obsm:
         raise KeyError(f"Spatial basis `{key}` not found in `adata.obsm`.")
-
-
-def _assert_non_empty_sequence(
-    seq: Hashable | Iterable[Hashable], *, name: str, convert_scalar: bool = True
-) -> list[Any]:
-    if isinstance(seq, str) or not isinstance(seq, Iterable):
-        if not convert_scalar:
-            raise TypeError(f"Expected a sequence, found `{type(seq)}`.")
-        seq = (seq,)
-
-    res, _ = _unique_order_preserving(seq)
-    if not len(res):
-        raise ValueError(f"No {name} have been selected.")
-
-    return res
-
-
-def _get_valid_values(needle: Sequence[Any], haystack: Sequence[Any]) -> Sequence[Any]:
-    res = [n for n in needle if n in haystack]
-    if not len(res):
-        raise ValueError(f"No valid values were found. Valid values are `{sorted(set(haystack))}`.")
-    return res
-
-
-def _assert_positive(value: float, *, name: str) -> None:
-    if value <= 0:
-        raise ValueError(f"Expected `{name}` to be positive, found `{value}`.")
-
-
-def _assert_non_negative(value: float, *, name: str) -> None:
-    if value < 0:
-        raise ValueError(f"Expected `{name}` to be non-negative, found `{value}`.")
-
-
-def _assert_in_range(value: float, minn: float, maxx: float, *, name: str) -> None:
-    if not (minn <= value <= maxx):
-        raise ValueError(f"Expected `{name}` to be in interval `[{minn}, {maxx}]`, found `{value}`.")
 
 
 def _save_data(adata: AnnData, *, attr: str, key: str, data: Any, prefix: bool = True, time: Any | None = None) -> None:
@@ -211,7 +86,7 @@ def _save_data(adata: AnnData, *, attr: str, key: str, data: Any, prefix: bool =
 
 
 def _extract_expression(
-    adata: AnnData, genes: Sequence[str] | None = None, use_raw: bool = False, layer: str | None = None
+    adata: AnnData, *, genes: Sequence[str] | None = None, use_raw: bool = False, layer: str | None = None
 ) -> tuple[NDArrayA | spmatrix, Sequence[str]]:
     if use_raw and adata.raw is None:
         logg.warning("AnnData object has no attribute `raw`. Setting `use_raw=False`")
@@ -223,10 +98,10 @@ def _extract_expression(
 
     if use_raw:
         genes = list(set(adata.raw.var_names) & set(genes))  # type: ignore[arg-type]
-        genes = _assert_non_empty_sequence(genes, name="genes")
+        genes = assert_non_empty_sequence(genes, name="genes")
         res = adata.raw[:, genes].X
     else:
-        genes = _assert_non_empty_sequence(genes, name="genes")
+        genes = assert_non_empty_sequence(genes, name="genes")
 
         if layer is None:
             res = adata[:, genes].X
@@ -306,32 +181,14 @@ def _genesymbols(
             adata.var.index = var_names
 
 
-def _shuffle_group(
-    cluster_annotation: NDArrayA,
-    libraries: pd.Series[CategoricalDtype],
-    rs: np.random.RandomState,
-) -> NDArrayA:
+def _group_offsets(cats: Series) -> tuple[NDArrayA, NDArrayA]:
+    """Group a categorical into a CSR-like ``(offsets, members)`` pair, in category order.
+
+    ``members[offsets[g]:offsets[g + 1]]`` holds the ascending row positions of category ``g``.
+    Unused categories are empty; rows with a missing label join no group.
     """
-    Shuffle values in ``arr`` for each category in ``categories``.
-
-    Useful when the shuffling of categories is used in permutation tests where the order of values in ``arr`` matters
-    (e.g. you only want to shuffle cluster annotations for the same slide/library_key, and not across slides)
-
-    Parameters
-    ----------
-    cluster_annotation
-        Array to shuffle.
-    libraries
-        Categories (e.g. libraries) to subset for shuffling.
-
-    Returns
-    -------
-    Shuffled annotations.
-    """
-    cluster_annotation_output = np.empty(libraries.shape, dtype=cluster_annotation.dtype)
-    for c in libraries.cat.categories:
-        idx = np.where(libraries == c)[0]
-        arr_group = cluster_annotation[idx].copy()
-        rs.shuffle(arr_group)  # it's done in place hence copy before
-        cluster_annotation_output[idx] = arr_group
-    return cluster_annotation_output
+    # pandas' grouper beats argsort on the codes, and unlike it tolerates missing labels
+    per_group = cats.groupby(cats, observed=False).indices
+    members = [np.asarray(per_group.get(c, ()), dtype=np.int64) for c in cats.cat.categories]
+    offsets = np.concatenate(([0], np.cumsum([len(m) for m in members]))).astype(np.int64)
+    return offsets, np.concatenate(members) if members else np.empty(0, dtype=np.int64)

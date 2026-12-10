@@ -6,7 +6,7 @@ from functools import wraps
 from inspect import signature
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any
 
 import matplotlib as mpl
 import numpy as np
@@ -21,7 +21,7 @@ from matplotlib.figure import Figure
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from numba import njit, prange
 from pandas import CategoricalDtype
-from pandas._libs.lib import infer_dtype
+from pandas.api.types import infer_dtype
 from pandas.core.dtypes.common import (
     is_bool_dtype,
     is_integer_dtype,
@@ -36,9 +36,11 @@ from scipy.sparse import issparse, spmatrix
 from skimage import img_as_float32
 from skimage.color import rgb2gray
 
+from squidpy._compat import old_positionals
 from squidpy._constants._pkg_constants import Key
 from squidpy._docs import d
 from squidpy._utils import NDArrayA
+from squidpy._validators import assert_in_range, assert_key_in_adata
 from squidpy.gr._utils import _assert_categorical_obs
 
 Vector_name_t = tuple[pd.Series | NDArrayA | None, str | None]
@@ -96,8 +98,10 @@ def save_fig(
 
 
 @d.dedent
+@old_positionals("obsm_key", "prefix")
 def extract(
     adata: AnnData,
+    *,
     obsm_key: list[str] | str = "img_features",
     prefix: list[str] | str | None = None,
 ) -> AnnData:
@@ -105,7 +109,7 @@ def extract(
     Create a temporary :class:`anndata.AnnData` object for plotting.
 
     Move columns from :attr:`anndata.AnnData.obsm` ``['{obsm_key}']`` to :attr:`anndata.AnnData.obs` to enable
-    the use of :mod:`scanpy.plotting` functions.
+    the use of :mod:`scanpy.pl` functions.
 
     Parameters
     ----------
@@ -130,7 +134,7 @@ def extract(
     If :attr:`anndata.AnnData.obs` ``['{column}']`` already exists, it will be overwritten and a warning will be issued.
     """
 
-    def _warn_if_exists_obs(adata: AnnData, obs_key: str) -> None:
+    def _warn_if_exists_obs(adata: AnnData, *, obs_key: str) -> None:
         if obs_key in adata.obs.columns:
             logg.warning(f"Overwriting `adata.obs[{obs_key!r}]`")
 
@@ -162,13 +166,13 @@ def extract(
             # names will be column_names
             for col in obsm.columns:
                 obs_key = f"{prefix[i]}{col}"
-                _warn_if_exists_obs(tmp_adata, obs_key)
+                _warn_if_exists_obs(tmp_adata, obs_key=obs_key)
                 tmp_adata.obs[obs_key] = obsm[col]
         else:
             # names will be integer indices
             for j in range(obsm.shape[1]):
                 obs_key = f"{prefix[i]}{j}"
-                _warn_if_exists_obs(tmp_adata, obs_key)
+                _warn_if_exists_obs(tmp_adata, obs_key=obs_key)
                 # https://github.com/scverse/squidpy/issues/646
                 tmp_adata.obs[obs_key] = pd.Series(obsm[:, j], index=tmp_adata.obs_names)
 
@@ -469,8 +473,7 @@ def _contrasting_color(r: int, g: int, b: int) -> str:
 
 
 def _get_black_or_white(value: float, cmap: mcolors.Colormap) -> str:
-    if not (0.0 <= value <= 1.0):
-        raise ValueError(f"Value must be in range `[0, 1]`, found `{value}`.")
+    assert_in_range(value, 0.0, 1.0, name="value")
 
     r, g, b, *_ = (int(c * 255) for c in cmap(value))
     return _contrasting_color(r, g, b)
@@ -506,6 +509,7 @@ def _annotate_heatmap(
 
 def _get_cmap_norm(
     adata: AnnData,
+    *,
     key: str,
     order: tuple[list[int], list[int]] | None | None = None,
 ) -> tuple[
@@ -536,6 +540,7 @@ def _get_cmap_norm(
 
 def _heatmap(
     adata: AnnData,
+    *,
     key: str,
     title: str = "",
     method: str | None = None,
@@ -565,7 +570,7 @@ def _heatmap(
     row_labels = adata.obs[key].iloc[row_order]
     data = adata[row_order, col_order].X
 
-    row_cmap, col_cmap, row_norm, col_norm, n_cls = _get_cmap_norm(adata, key, order=(row_order, col_order))
+    row_cmap, col_cmap, row_norm, col_norm, n_cls = _get_cmap_norm(adata, key=key, order=(row_order, col_order))
 
     row_sm = mpl.cm.ScalarMappable(cmap=row_cmap, norm=row_norm)
     col_sm = mpl.cm.ScalarMappable(cmap=col_cmap, norm=col_norm)
@@ -653,9 +658,8 @@ def sanitize_anndata(adata: AnnData) -> None:
     adata._sanitize()
 
 
-def _assert_value_in_obs(adata: AnnData, key: str, val: Sequence[Any] | Any) -> None:
-    if key not in adata.obs:
-        raise KeyError(f"Key `{key}` not found in `adata.obs`.")
+def _assert_value_in_obs(adata: AnnData, *, key: str, val: Sequence[Any] | Any) -> None:
+    assert_key_in_adata(adata, key, attr="obs")
     if not isinstance(val, list):
         val = [val]
     val = set(val) - set(adata.obs[key].unique())

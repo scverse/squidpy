@@ -14,10 +14,9 @@ from anndata import AnnData
 from cycler import Cycler
 from matplotlib import rcParams
 from matplotlib.axes import Axes
-from scanpy.plotting._tools.scatterplots import _panel_grid
-from scanpy.plotting._utils import _set_default_colors_for_categorical_obs
 from scipy.sparse import issparse
 
+from squidpy._compat import old_positionals, panel_grid, set_default_colors_for_categorical_obs
 from squidpy._docs import d
 from squidpy.pl._utils import save_fig
 
@@ -25,8 +24,29 @@ __all__ = ["var_by_distance"]
 
 
 @d.dedent
+@old_positionals(
+    "var",
+    "anchor_key",
+    "design_matrix_key",
+    "stack_vars",
+    "covariate",
+    "order",
+    "show_scatter",
+    "color",
+    "line_palette",
+    "scatter_palette",
+    "dpi",
+    "figsize",
+    "save",
+    "title",
+    "axis_label",
+    "return_ax",
+    "regplot_kwargs",
+    "scatterplot_kwargs",
+)
 def var_by_distance(
     adata: AnnData,
+    *,
     var: str | list[str],
     anchor_key: str | list[str],
     design_matrix_key: str = "design_matrix",
@@ -99,7 +119,7 @@ def var_by_distance(
 
     # if several variables are plotted, make a panel grid
     if isinstance(var, list) and not stack_vars:
-        fig, grid = _panel_grid(
+        fig, grid = panel_grid(
             hspace=0.25,
             wspace=0.75 / rcParams["figure.figsize"][0] + 0.02,
             ncols=4,
@@ -174,7 +194,7 @@ def var_by_distance(
             elif covariate is not None and not stack_vars:
                 # make a categorical color palette if none was specified and there are several regplots to be plotted
                 if isinstance(line_palette, str) or line_palette is None:
-                    _set_default_colors_for_categorical_obs(adata, covariate)
+                    set_default_colors_for_categorical_obs(adata, covariate)
                     line_palette = adata.uns[covariate + "_colors"]
                 covariate_instances = df[covariate].unique()
 

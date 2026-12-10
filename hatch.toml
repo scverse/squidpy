@@ -1,55 +1,52 @@
 [envs.default]
 installer = "uv"
-features = ["dev"]
+dependency-groups = ["dev"]
 
 [envs.docs]
-features = ["docs"]
-extra-dependencies = [
-    "setuptools",
-]
-[envs.docs.scripts]
-build = "make -C docs html {args}"
-clean = "make -C docs clean"
-check = "make -C docs linkcheck {args}"
+dependency-groups = ["docs"]
+scripts.build = "sphinx-build -M html docs docs/_build -W {args}"
+scripts.open = "python3 -m webbrowser -t docs/_build/html/index.html"
+scripts.clean = "git clean -fdX -- {args:docs}"
 
 [envs.data]
-[envs.data.scripts]
-download = "python ./.scripts/ci/download_data.py {args}"
-
+scripts.download = "python ./.scripts/ci/download_data.py {args}"
 
 [envs.hatch-test]
-features = ["test"]
+dependency-groups = ["test"]
+# to pass spatialleiden-using tests in test_niche.py
+features = [
+  "leiden"
+]
 extra-dependencies = ["diff-cover"]
-[envs.hatch-test.scripts]
-# defaults (only `cov-report` is overridden)
-run = "pytest{env:HATCH_TEST_ARGS:} -p no:cov {args}"
-run-cov = "coverage run -m pytest{env:HATCH_TEST_ARGS:} -p no:cov {args}"
-cov-combine = ["coverage combine"]
-cov-report = [
+matrix = [
+  { deps = ["stable"], python = ["3.13", "3.14"] },
+  { deps = ["pre"], python = ["3.14"] },
+  { deps = ["stable"], python = ["3.13"], extras = ["jax"] },
+]
+overrides.matrix.deps.env-vars = [
+  { key = "UV_PRERELEASE", value = "allow", if = ["pre"] },
+]
+overrides.matrix.extras.features = [
+  { value = "jax", if = ["jax"] },
+]
+overrides.matrix.extras.env-vars = [
+  # the STalign reference tests compare against upstream's float64
+  { key = "JAX_ENABLE_X64", value = "1", if = ["jax"] },
+  # the jax env runs only the tests that need jax
+  { key = "HATCH_TEST_ARGS", value = " -m jax", if = ["jax"] },
+]
+# default commands (only `cov-report` is overridden)
+scripts.run = "pytest{env:HATCH_TEST_ARGS:} -p no:cov {args}"
+scripts.run-cov = "coverage run -m pytest{env:HATCH_TEST_ARGS:} -p no:cov {args}"
+scripts.cov-combine = ["coverage combine"]
+scripts.cov-report = [
     "coverage report",
     "coverage xml -o coverage.xml",
     "diff-cover --compare-branch origin/main coverage.xml",
 ]
 # extra commands
-cov-erase = "coverage erase"
-download = "python ./.scripts/ci/download_data.py {args}"
-
-
-[[envs.hatch-test.matrix]]
-deps = ["stable"]
-python = ["3.11", "3.12", "3.13"]
-
-# Test the newest supported Python version also with pre-release deps
-[[envs.hatch-test.matrix]]
-deps = [ "pre" ]
-python = [ "3.13" ]
-
-[envs.hatch-test.overrides]
-# If the matrix variable `deps` is set to "pre",
-# set the environment variable `UV_PRERELEASE` to "allow".
-matrix.deps.env-vars = [
-  { key = "UV_PRERELEASE", value = "allow", if = [ "pre" ] },
-]
+scripts.cov-erase = "coverage erase"
+scripts.download = "python ./.scripts/ci/download_data.py {args}"
 
 [envs.notebooks]
 extra-dependencies = [
@@ -61,8 +58,5 @@ extra-dependencies = [
     "napari-spatialdata",
 ]
 extras = ["docs"]
-
-[envs.notebooks.scripts]
-
-setup-squidpy-kernel = "python -m ipykernel install --user --name=squidpy"
-run-notebooks = "python ./.scripts/ci/run_notebooks.py docs/notebooks"
+scripts.setup-squidpy-kernel = "python -m ipykernel install --user --name=squidpy"
+scripts.run-notebooks = "python ./.scripts/ci/run_notebooks.py docs/notebooks"
