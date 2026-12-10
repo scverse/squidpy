@@ -234,7 +234,13 @@ class RadiusBuilder(GraphBuilderCSR):
         transform: TransformLike = None,
         set_diag: bool = False,
         percentile: float | None = None,
+        *,
+        gaussian_sigma: float | None = None,
     ) -> None:
+        if gaussian_sigma is not None and (not np.isfinite(gaussian_sigma) or gaussian_sigma <= 0):
+            raise ValueError("`gaussian_sigma` must be finite and positive.")
+        self.gaussian_sigma = gaussian_sigma
+
         postprocessors: list[GraphPostprocessor[csr_matrix]] = []
         if isinstance(radius, tuple):
             postprocessors.append(DistanceIntervalPostprocessor(tuple(sorted(radius))))
@@ -251,11 +257,14 @@ class RadiusBuilder(GraphBuilderCSR):
         self.radius = list(radius) if isinstance(radius, tuple) else radius
 
     def uns_params(self) -> dict[str, Any]:
-        return {
+        params = {
             "coord_type": "generic",
             "radius": self.radius,
             "transform": self.transform,
         }
+        if self.gaussian_sigma is not None:
+            params["gaussian_sigma"] = self.gaussian_sigma
+        return params
 
     def build_graph(self, coords: NDArrayA) -> tuple[csr_matrix, csr_matrix]:
         N = coords.shape[0]
@@ -268,8 +277,13 @@ class RadiusBuilder(GraphBuilderCSR):
         dists = np.concatenate(dists)
         col_indices = np.concatenate(col_indices)
 
+        weights = (
+            np.ones_like(row_indices, dtype=np.float32)
+            if self.gaussian_sigma is None
+            else np.exp(-0.5 * (dists / self.gaussian_sigma) ** 2)
+        )
         adj = csr_matrix(
-            (np.ones_like(row_indices, dtype=np.float32), (row_indices, col_indices)),
+            (weights, (row_indices, col_indices)),
             shape=(N, N),
         )
         dst = csr_matrix((dists, (row_indices, col_indices)), shape=(N, N))
