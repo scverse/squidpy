@@ -454,10 +454,8 @@ def _compute_cp_measure_features(
     # The accelerator is cp_measure process-global state and worker processes start on the numpy
     # default, so select numba in the process that featurizes.
     cp_measure.set_accelerator("numba")
-    # cp_measure assumes dense 1..N IDs and index-errors on sparse IDs. intp because cp_measure 0.4.2
-    # crashes on uint64 masks.
+    # cp_measure assumes dense 1..N IDs and index-errors on sparse IDs.
     contiguous_labels, _, inverse = relabel_sequential(tile_labels)
-    contiguous_labels = contiguous_labels.astype(np.intp, copy=False)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         # Batched API: image (B, C, Y, X), masks (B, M, Y, X).
