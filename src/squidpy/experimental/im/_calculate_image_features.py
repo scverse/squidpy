@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 import anndata as ad
+import cp_measure
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -32,7 +33,6 @@ from squidpy.experimental.im._tiling import (
     _run_tiled,
     build_tile_specs,
     compute_cell_info,
-    compute_cell_info_multiscale,
     compute_cell_info_tiled,
     extract_labels_tile_lazy,
     extract_tile_lazy,
@@ -107,6 +107,14 @@ _CPMEASURE_FLAGS: dict[str, dict[str, bool]] = {
     "cp_measure:correlation_manders_fold": {"correlation_manders_fold": True},
     "cp_measure:correlation_rwc": {"correlation_rwc": True},
 }
+
+# cp_measure granularity samples each crop on a 1/4 then 1/16 grid anchored at the crop
+# origin and estimates background with an opening reaching ~320 px. Tiles that request it
+# are aligned to that grid (1 / (subsample_size * image_sample_size) at cp_measure's
+# defaults) and padded for context; on real images this makes the lower granularity bins
+# match an untiled run closely.
+_GRANULARITY_ALIGN = 16
+_GRANULARITY_PAD = 256
 
 # cp_measure correlation features need >=2 channels (they correlate channel pairs).
 _CP_CORRELATION_KEYS = frozenset(_CPMEASURE_FLAGS["cp_measure:correlation"])
@@ -297,24 +305,60 @@ def _uses_channels(parsed: _ParsedFeatures) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _build_cp_config(cp_flags: dict[str, bool], channel_names: list[str]) -> dict[str, Any]:
+def _build_cp_config(
+    cp_flags: dict[str, bool], channel_names: list[str], *, image_dtype: np.dtype | None = None
+) -> dict[str, Any]:
     """Build a cp_measure featurizer config from parsed flags.
 
     Empty ``cp_flags`` (the default-all case) enables every feature.
     Otherwise only the explicitly requested features are turned on.
     """
+    # cp_measure's Costes needs the acquisition grid for float input (images scaled to 0-1 are float):
+    # the integer dtype's maximum, else 65535 as for 16-bit data.
+    dtype = np.dtype(image_dtype) if image_dtype is not None else None
+    scale_max = min(int(np.iinfo(dtype).max), 2**32 - 1) if dtype is not None and dtype.kind in "ui" else 65535
+    costes = {"correlation_costes_params": {"scale_max": scale_max}}
     if not cp_flags:
-        return make_featurizer_config(channel_names)
+        return make_featurizer_config(channel_names, **costes)
 
     # Start from every known toggle off, then enable the requested ones.
     all_off = dict.fromkeys(set().union(*_CPMEASURE_FLAGS.values()), False)
     all_off.update(cp_flags)
-    return make_featurizer_config(channel_names, **all_off)
+    return make_featurizer_config(channel_names, **all_off, **costes)
 
 
 # ---------------------------------------------------------------------------
 # Per-tile dispatcher
 # ---------------------------------------------------------------------------
+
+# Coordinate-valued feature columns (prefixes) by the axis they measure. Tiles are
+# featurized on crops, so these come out crop-local and are shifted by the crop origin.
+_Y_POSITION_COLS = (
+    "Center_Y",
+    "BoundingBoxMinimum_Y",
+    "BoundingBoxMaximum_Y",
+    "Location_CenterMassIntensity_Y__",
+    "Location_MaxIntensity_Y__",
+    "centroid-0",
+)
+_X_POSITION_COLS = (
+    "Center_X",
+    "BoundingBoxMinimum_X",
+    "BoundingBoxMaximum_X",
+    "Location_CenterMassIntensity_X__",
+    "Location_MaxIntensity_X__",
+    "centroid-1",
+)
+
+
+def _shift_positions(df: pd.DataFrame, dy: int, dx: int) -> pd.DataFrame:
+    """Shift coordinate-valued feature columns by ``(dy, dx)`` pixels (in place)."""
+    for col in df.columns:
+        if col.startswith(_Y_POSITION_COLS):
+            df[col] += dy
+        elif col.startswith(_X_POSITION_COLS):
+            df[col] += dx
+    return df
 
 
 def _featurize_tile(
@@ -324,7 +368,7 @@ def _featurize_tile(
     channel_names: list[str],
     *,
     cp_config: dict[str, Any] | None = None,
-    channel_ranges: np.ndarray | None = None,
+    channel_ranges: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> pd.DataFrame:
     """Compute all requested features for a single tile.
 
@@ -365,8 +409,8 @@ def _channel_ranges(
     image_da: xr.DataArray,
     channel_names: list[str],
     intensity_range: Literal["auto"] | dict[str, tuple[float, float]] | None,
-) -> np.ndarray | None:
-    """Per-channel ``(low, high)`` intensities, shape ``(C, 2)``, that cp_measure's input is scaled to 0-1 by.
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Per-channel ``(low, 1 / (high - low))``, each shaped ``(C, 1, 1)``, that scale cp_measure's input to 0-1.
 
     ``"auto"`` takes 0 and the 99.9th percentile of each channel, from a strided sample of about a million pixels
     of the whole image, so that every tile is scaled the same way.
@@ -374,12 +418,11 @@ def _channel_ranges(
     if intensity_range is None:
         return None
     if isinstance(intensity_range, str):
-        if intensity_range != "auto":
-            raise ValueError(f"`intensity_range` must be 'auto', a mapping or None, got {intensity_range!r}.")
+        normalize_choice(intensity_range, ("auto",), name="intensity_range")
         h, w = yx_size(image_da)
         step = max(1, int(np.sqrt(h * w / 1e6)))
-        # reads every chunk once; a fraction of the cost of the featurization itself
-        sample = np.asarray(image_da.isel(y=slice(None, None, step), x=slice(None, None, step)).values)
+        # ponytail: the strided read decompresses every chunk once; sample a coarse pyramid level if this shows up
+        sample = image_da.isel(y=slice(None, None, step), x=slice(None, None, step)).values
         high = np.percentile(sample.reshape(sample.shape[0], -1), 99.9, axis=1)
         low = np.zeros_like(high)
     else:
@@ -388,28 +431,37 @@ def _channel_ranges(
             raise ValueError(f"`intensity_range` has no range for channel(s) {missing}.")
         low, high = np.array([intensity_range[c] for c in channel_names], dtype=float).T
     high = np.where(high > low, high, low + 1)  # an empty channel stays at 0
-    return np.stack([low, high], axis=1).astype(np.float32)
+    return low[:, None, None].astype(np.float32), (1 / (high - low))[:, None, None].astype(np.float32)
 
 
 def _compute_cp_measure_features(
     tile_image: np.ndarray,
     tile_labels: np.ndarray,
     cp_config: dict[str, Any],
-    channel_ranges: np.ndarray | None = None,
+    channel_ranges: tuple[np.ndarray, np.ndarray] | None,
 ) -> pd.DataFrame:
     """cp_measure features for a tile, indexed by original label ID.
 
     Columns keep cp_measure's raw CellProfiler names (CamelCase / ``__channel``). With ``channel_ranges``
-    (from :func:`_channel_ranges`) the tile is first scaled to 0-1 per channel, as CellProfiler expects.
+    (from :func:`_channel_ranges`) the tile is first scaled to 0-1 per channel.
     """
     if channel_ranges is not None:
-        low, high = channel_ranges[:, 0, None, None], channel_ranges[:, 1, None, None]
-        tile_image = np.clip((tile_image.astype(np.float32) - low) / (high - low), 0, 1)
-    # cp_measure assumes dense 1..N IDs and index-errors on sparse IDs.
+        low, inv = channel_ranges
+        tile_image = tile_image.astype(np.float32)  # one buffer, scaled in place
+        tile_image -= low
+        tile_image *= inv
+        np.clip(tile_image, 0, 1, out=tile_image)
+    # The accelerator is cp_measure process-global state and worker processes start on the numpy
+    # default, so select numba in the process that featurizes.
+    cp_measure.set_accelerator("numba")
+    # cp_measure assumes dense 1..N IDs and index-errors on sparse IDs. intp because cp_measure 0.4.2
+    # crashes on uint64 masks.
     contiguous_labels, _, inverse = relabel_sequential(tile_labels)
+    contiguous_labels = contiguous_labels.astype(np.intp, copy=False)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        data, columns, rows = featurize(tile_image, contiguous_labels[np.newaxis, :, :], cp_config)
+        # Batched API: image (B, C, Y, X), masks (B, M, Y, X).
+        data, columns, rows = featurize(tile_image[np.newaxis], contiguous_labels[np.newaxis, np.newaxis], cp_config)
     if data.shape[0] == 0:
         return pd.DataFrame()
     row_labels = [int(inverse[r[2]]) for r in rows[: data.shape[0]]]
@@ -679,12 +731,13 @@ def _align_to_image_grid(
     image_da: xr.DataArray,
     labels_da: xr.DataArray,
     align_mode: Literal["strict", "rasterize"],
-) -> tuple[xr.DataArray, xr.DataArray]:
+) -> tuple[xr.DataArray, xr.DataArray, tuple[int, int]]:
     """Crop image and labels to their pixel-grid overlap, honoring transforms.
 
     Cells falling outside the overlap rectangle are dropped (logged). Under
     ``align_mode='strict'`` a non-pixel-aligned relative transform raises; under
-    ``'rasterize'`` the labels are resampled onto the image grid.
+    ``'rasterize'`` the labels are resampled onto the image grid. Also returns
+    the ``(y, x)`` origin of the labels crop in the labels' pixel grid.
     """
     cs = _shared_coordinate_system(sdata, image_key=image_key, labels_key=labels_key)
     affine = _relative_affine(sdata, image_key=image_key, labels_key=labels_key, cs=cs)
@@ -746,7 +799,7 @@ def _align_to_image_grid(
             f"Dropped {cells_outside} cell(s) fully and {len(partial_ids)} cell(s) partially outside the image extent."
         )
 
-    return image_crop, labels_crop
+    return image_crop, labels_crop, (lbl_y0, lbl_x0)
 
 
 # ---------------------------------------------------------------------------
@@ -804,13 +857,15 @@ def _prepare_lazy(
     scale: str | None,
     channels: list[str] | None,
     align_mode: Literal["strict", "rasterize"],
-) -> tuple[xr.DataArray | None, xr.DataArray, list[str]]:
-    """Return lazy image and labels DataArrays, plus channel names.
+) -> tuple[xr.DataArray | None, xr.DataArray, list[str], tuple[int, int]]:
+    """Return lazy image and labels DataArrays, channel names, and the labels origin.
 
     ``image_da`` is ``None`` (and ``channel_names`` empty) for a morphology-only
-    run with no ``image_key``.  Does NOT call ``.compute()`` - arrays stay lazy
-    for on-demand tile reads.  For the shapes->labels path, labels are
-    materialized but wrapped in a DataArray for a uniform interface.
+    run with no ``image_key``.  The origin is the ``(y, x)`` offset of
+    ``labels_da`` in the labels' pixel grid (non-zero only when alignment
+    crops).  Does NOT call ``.compute()`` - arrays stay lazy for on-demand
+    tile reads.  For the shapes->labels path, labels are materialized but
+    wrapped in a DataArray for a uniform interface.
     """
     _validate_inputs(sdata, image_key=image_key, labels_key=labels_key, shapes_key=shapes_key, scale=scale)
 
@@ -839,8 +894,9 @@ def _prepare_lazy(
     # Align labels to the image pixel grid via SpatialData transformations.
     # Only meaningful with a real labels element + an image; the shapes->labels
     # path already rasterized onto the image grid (identity transform -> no-op).
+    origin = (0, 0)
     if image_da is not None and labels_key is not None:
-        image_da, labels_da = _align_to_image_grid(
+        image_da, labels_da, origin = _align_to_image_grid(
             sdata,
             image_key=image_key,
             labels_key=labels_key,
@@ -850,7 +906,7 @@ def _prepare_lazy(
         )
 
     if image_da is None:
-        return image_da, labels_da, []
+        return image_da, labels_da, [], origin
 
     # Resolve channel names through spatialdata's canonical accessor so we
     # honor c_coords set at parse time. Always cast to str.
@@ -878,30 +934,11 @@ def _prepare_lazy(
     else:
         ch_names = all_ch
 
-    return image_da, labels_da, ch_names
+    return image_da, labels_da, ch_names, origin
 
 
-def _compute_centroids(
-    sdata: SpatialData,
-    *,
-    labels_key: str | None,
-    labels_da: xr.DataArray,
-    scale: str | None,
-) -> dict[int, CellInfo]:
-    """Compute cell centroids using the most efficient strategy available."""
-    # Multiscale: the coarse-scale fast path is only valid when alignment did not
-    # crop labels_da; after a crop, recompute from it so centroids and tiling
-    # share one frame.
-    if labels_key is not None and isinstance(sdata.labels[labels_key], xr.DataTree):
-        full = _select_scale_array(sdata.labels[labels_key], scale)
-        full_grid = (full.sizes.get("y"), full.sizes.get("x"))
-        cur_grid = (labels_da.sizes.get("y"), labels_da.sizes.get("x"))
-        if cur_grid == full_grid:
-            logg.info("Computing centroids from coarse scale.")
-            return compute_cell_info_multiscale(sdata.labels[labels_key], target_scale=scale or "scale0")
-        logg.info("Computing centroids in tiled mode (aligned multiscale labels).")
-        return compute_cell_info_tiled(labels_da)
-
+def _compute_centroids(labels_da: xr.DataArray) -> dict[int, CellInfo]:
+    """Compute cell centroids and bounding boxes on the featurized labels grid."""
     # Small enough to fit in memory - direct regionprops
     n_pixels = labels_da.sizes.get("y", 1) * labels_da.sizes.get("x", 1)
     if n_pixels <= 4096 * 4096:
@@ -910,9 +947,47 @@ def _compute_centroids(
             lbl_np = lbl_np.squeeze()
         return compute_cell_info(lbl_np)
 
-    # Large single-scale - tiled centroid computation
-    logg.info("Computing centroids in tiled mode (large single-scale labels).")
+    # Large - tiled centroid computation
+    logg.info("Computing centroids in tiled mode (large labels).")
     return compute_cell_info_tiled(labels_da)
+
+
+def _stack_tiles(tile_dfs: list[pd.DataFrame], drop_constant: bool) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Stack per-tile float32 features into one label-sorted matrix; return ``(labels, X, columns)``.
+
+    Fills a single preallocated array instead of concat -> sort -> cast, which
+    copied the full table three times. With ``drop_constant``, zero-variance
+    columns (all-NaN, or NaN-free with a single value) are found from per-tile
+    min/max and never copied. Skipped for a single cell, where every column is
+    trivially constant.
+    """
+    # Peak is tiles + output (~2 copies); freeing tiles while filling would halve it if ever needed.
+    columns = list(dict.fromkeys(c for df in tile_dfs for c in df.columns))
+    blocks = [(df if list(df.columns) == columns else df.reindex(columns=columns)).to_numpy() for df in tile_dfs]
+    labels = np.concatenate([df.index.to_numpy() for df in tile_dfs])
+
+    keep = np.ones(len(columns), dtype=bool)
+    if drop_constant and len(labels) > 1:
+        # min/max propagate NaN (so a NaN-mixed column never compares equal);
+        # nanmax is NaN only where a column is all-NaN.
+        col_min = np.min([b.min(axis=0) for b in blocks], axis=0)
+        col_max = np.max([b.max(axis=0) for b in blocks], axis=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN slices
+            all_nan = np.isnan(np.nanmax([np.nanmax(b, axis=0) for b in blocks], axis=0))
+        keep = ~(all_nan | (col_min == col_max))
+        if not keep.all():
+            logg.warning(f"Dropped {int((~keep).sum())} constant feature(s) with no variance across cells.")
+
+    order = np.argsort(labels, kind="stable")
+    rows = np.empty_like(order)
+    rows[order] = np.arange(len(order))  # output row of each stacked cell
+    X = np.empty((len(labels), int(keep.sum())), dtype=np.float32)
+    start = 0
+    for b in blocks:
+        X[rows[start : start + len(b)]] = b[:, keep]
+        start += len(b)
+    return labels[order], X, [c for c, k in zip(columns, keep, strict=True) if k]
 
 
 # ---------------------------------------------------------------------------
@@ -999,7 +1074,9 @@ def calculate_image_features(
         the skimage-only props (``centroid_local``, ``feret_diameter_max``) are
         kept. cp_measure computes its groups all-or-nothing, so it wins.
     tile_size
-        Side length of the tiling grid (pixels).
+        Side length of the tiling grid (pixels). With ``"cp_measure:granularity"``
+        each tile is padded by 256 px of image context, so prefer
+        ``tile_size >= 2048`` there to keep the extra reads small.
     align_mode
         How to handle image/labels whose pixel grids do not match (via their
         SpatialData transformations).
@@ -1051,6 +1128,16 @@ def calculate_image_features(
     Cells dropped during alignment (fully/partially outside the image) and
     constant features removed by ``drop_constant_features`` are logged at
     WARNING level.
+
+    Positional features (cp_measure ``Center_*``, ``BoundingBox*``,
+    ``Location_*``; skimage ``centroid-*``) are in pixel units of the labels
+    grid at ``scale`` (the image grid when labels are resampled via
+    ``align_mode="rasterize"`` or ``shapes_key``), independent of ``tile_size``.
+    ``"cp_measure:granularity"`` depends on the image around each cell. Tiles
+    that compute it are aligned to its sampling grid and padded, which keeps
+    the lower (fine-granule) bins close to an untiled run; the higher bins
+    depend on image context far beyond any tile (as they do across CellProfiler
+    fields of view) and still vary with ``tile_size``.
 
     With ``n_jobs > 1`` a ``LocalCluster`` is started, which spawns worker
     processes. On macOS/Windows (spawn start method) the calling code must be
@@ -1107,7 +1194,7 @@ def calculate_image_features(
         if channels is not None:
             raise ValueError("`channels` selection requires `image_key`.")
 
-    image_da, labels_da, channel_names = _prepare_lazy(
+    image_da, labels_da, channel_names, origin = _prepare_lazy(
         sdata,
         image_key=image_key,
         labels_key=labels_key,
@@ -1135,25 +1222,33 @@ def calculate_image_features(
         )
 
     # Build cp_measure config once; the same dict is reused for every tile.
-    cp_config = _build_cp_config(parsed.cp_flags, channel_names) if parsed.cp_flags is not None else None
-    # one intensity range per channel for the whole image, so that every tile is scaled alike
-    channel_ranges = (
-        _channel_ranges(image_da, channel_names, intensity_range)
-        if cp_config is not None and image_da is not None
+    cp_config = (
+        _build_cp_config(parsed.cp_flags, channel_names, image_dtype=None if image_da is None else image_da.dtype)
+        if parsed.cp_flags is not None
         else None
     )
+    # one intensity range per channel for the whole image, so that every tile is scaled alike
+    channel_ranges = _channel_ranges(image_da, channel_names, intensity_range) if cp_config is not None else None
 
     # --- Warmup: compute centroids without materializing full arrays ---
-    cell_info = _compute_centroids(sdata, labels_key=labels_key, labels_da=labels_da, scale=scale)
+    cell_info = _compute_centroids(labels_da)
     if not cell_info:
         raise ValueError("No cells found in labels (all zeros).")
 
     H, W = yx_size(labels_da)
 
     # --- Tile ---
-    # overlap_margin="auto" derives the minimum safe margin from the largest cell;
-    # not exposed -- any manual value either truncates boundary cells or wastes reads.
-    specs = build_tile_specs((H, W), cell_info, tile_size=tile_size, overlap_margin="auto")
+    # overlap_margin="auto" crops each tile to its owned cells' bounding boxes (+1 px);
+    # not exposed -- a fixed margin either truncates boundary cells or wastes reads.
+    granularity = parsed.cp_flags is not None and (not parsed.cp_flags or parsed.cp_flags.get("granularity", False))
+    specs = build_tile_specs(
+        (H, W),
+        cell_info,
+        tile_size=tile_size,
+        overlap_margin="auto",
+        pad=_GRANULARITY_PAD if granularity else 1,
+        align=_GRANULARITY_ALIGN if granularity else 1,
+    )
     total_tiles = len(specs)
     logg.info(f"Tiling input into {total_tiles} tile(s) of size {tile_size} px.")
 
@@ -1162,12 +1257,15 @@ def calculate_image_features(
     def _process_one(spec, image_da, labels_da):
         with threadpool_limits(limits=1):
             if image_da is None:
-                tile_lbl = extract_labels_tile_lazy(labels_da, spec)
-                return _featurize_tile(None, tile_lbl, parsed, channel_names, cp_config=cp_config)
-            tile_img, tile_lbl = extract_tile_lazy(image_da, labels_da, spec)
-            return _featurize_tile(
+                tile_img, tile_lbl = None, extract_labels_tile_lazy(labels_da, spec)
+            else:
+                tile_img, tile_lbl = extract_tile_lazy(image_da, labels_da, spec)
+            df = _featurize_tile(
                 tile_img, tile_lbl, parsed, channel_names, cp_config=cp_config, channel_ranges=channel_ranges
             )
+        # Report positions in the labels' pixel grid, not the tile crop's. The output
+        # is float32, so cast here: half the memory and transfer per tile.
+        return _shift_positions(df, origin[0] + spec.crop[0], origin[1] + spec.crop[1]).astype(np.float32)
 
     # cp_measure is GIL-bound, so kind="processes" (an active Client wins if set).
     results = _run_tiled(
@@ -1179,28 +1277,16 @@ def calculate_image_features(
     if not tile_dfs:
         raise ValueError("No features computed for any tile.")
 
-    # Sort by cell label for deterministic output.  inf/NaN handling happens
-    # in one numpy pass below to avoid two extra full-table allocations.
-    combined = pd.concat(tile_dfs, axis=0).sort_index()
-
-    # Drop zero-variance features (nunique(dropna=False) treats an all-NaN column
-    # as constant too). Skipped for a single cell, where every column is trivially
-    # constant and the filter would drop everything.
-    if drop_constant_features and len(combined) > 1:
-        constant_cols = list(combined.columns[combined.nunique(dropna=False) <= 1])
-        if constant_cols:
-            logg.warning(f"Dropped {len(constant_cols)} constant feature(s) with no variance across cells.")
-            combined = combined.drop(columns=constant_cols)
+    labels, arr, columns = _stack_tiles(tile_dfs, drop_constant_features)
 
     # --- Build AnnData ---
     # Exactly one of labels_key / shapes_key is set (enforced in _validate_inputs).
     region_key_value = labels_key or shapes_key
 
-    arr = combined.to_numpy(dtype=np.float32, copy=True)
     if invalid_as_zero:
         np.nan_to_num(arr, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     adata = ad.AnnData(X=arr)
-    adata.var_names = list(combined.columns)
+    adata.var_names = columns
 
     adata.uns["spatialdata_attrs"] = {
         "region": region_key_value,
@@ -1212,7 +1298,7 @@ def calculate_image_features(
     if shapes_key is not None and len(sdata.shapes[shapes_key]) == len(adata):
         adata.obs["label_id"] = sdata.shapes[shapes_key].index.values
     else:
-        adata.obs["label_id"] = combined.index.values
+        adata.obs["label_id"] = labels
     # obs_names are the cell's label-image ID (the label_id), as str for AnnData.
     adata.obs_names = adata.obs["label_id"].astype(str).values
 
