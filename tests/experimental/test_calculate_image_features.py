@@ -1212,7 +1212,7 @@ class TestCpMeasure:
         assert "numba" in get_core_measurements()["intensity"].__module__
 
     def test_cpmeasure_uint64_labels(self):
-        """uint64 label masks keep their original IDs (cp_measure 0.4.2 rejects uint64 itself)."""
+        """uint64 label masks keep their original IDs."""
         from cp_measure.featurizer import make_featurizer_config
 
         from squidpy.experimental.im._calculate_image_features import _compute_cp_measure_features
