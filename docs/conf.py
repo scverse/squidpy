@@ -1,13 +1,18 @@
 # -- Path setup --------------------------------------------------------------
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from functools import cache
 from importlib.metadata import metadata
+from pathlib import Path
 
 from scverse_doc.config import DEFAULTS
 from scverse_doc.registry import intersphinx
 from sphinx.application import Sphinx
+
+sys.path.insert(0, str(Path(__file__).parent))
+from build_agent_docs import alternate_link, llms_txt  # noqa: E402
 
 info = metadata("squidpy")
 project = info["Name"]
@@ -55,8 +60,6 @@ myst_heading_anchors = 2
 # This pattern also affects html_static_path and html_extra_path.
 exclude_patterns = [
     *DEFAULTS.exclude_patterns,
-    "notebooks/README.rst",
-    "notebooks/CONTRIBUTING.rst",
     "release/changelog/*",
     "build",
 ]
@@ -69,6 +72,8 @@ suppress_warnings = ["download.not_readable", "git.too_shallow"]
 # no nav entry per documented object: a function page would list itself under its own nav entry
 toc_object_entries = False
 autodoc_typehints = "signature"
+# jax is an optional extra; mock it so the fit classes' annotations render without it
+autodoc_mock_imports = ["jax"]
 # show each parameter's default next to its type, as scanpy does
 typehints_defaults = "braces"
 # a closed vocabulary this long is unreadable spelled out, and `qc_image` spells it
@@ -119,6 +124,11 @@ nitpick_ignore = [
     # public name of the above since sphinx-autodoc-typehints 3.14, still linked as a class; numpy documents it as data
     # https://github.com/tox-dev/sphinx-autodoc-typehints/issues/1104
     ("py:class", "numpy.typing.NDArray"),
+    # fast-array-utils doesn't document its array protocol
+    ("py:class", "fast_array_utils.types.HasArrayNamespace"),
+    # optional dep mocked at build time (see autodoc_mock_imports), so no resolvable target
+    ("py:class", "jax.Array"),
+    ("py:class", "JaxArray"),
     ("py:class", "np.number"),
     ("py:class", "csr_matrix"),
     # SpatialNeighborsResult's own PEP 695 type parameter, which has no doc target on the squidpy.types page
@@ -132,7 +142,7 @@ linkcheck_ignore = [
     "https://doi.org/10.1126/science.aau5324",
     "https://doi.org/10.1093/bioinformatics/btab164",
     "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2716260/",
-    "https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.png",
+    "https://raw.githubusercontent.com/scverse/squidpy/main/docs/_static/img/figure1.svg",
 ]
 
 # Add any paths that contain custom static files (such as style sheets) here,
@@ -190,7 +200,19 @@ def _append_default(app, what, name, obj, options, lines) -> None:  # type: igno
         lines.append(f"Default: ``{defaults[key]!r}``")
 
 
+def _add_markdown_alternate(app, pagename, templatename, context, doctree) -> None:  # type: ignore[no-untyped-def]
+    if link := alternate_link(pagename):
+        context["metatags"] = context.get("metatags", "") + link
+
+
+def _write_llms_txt(app: Sphinx, exception: Exception | None) -> None:
+    if exception is None and app.builder.format == "html":
+        (Path(app.outdir) / "llms.txt").write_text(llms_txt())
+
+
 def setup(app: Sphinx) -> None:
+    app.connect("html-page-context", _add_markdown_alternate)
+    app.connect("build-finished", _write_llms_txt)
     app.connect("builder-inited", lambda _app: _params_defaults())
     app.connect("autodoc-process-docstring", _append_default)
     app.add_css_file("css/custom.css")
