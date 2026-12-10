@@ -1173,7 +1173,7 @@ def _nhood_profile_embedding(
     profile = to_dense(profile)
     # monkeybread counts per cell with a `Counter`; this is the same profile as a one-hot
     # product. Scaling follows theirs, see
-    # https://monkeybread.readthedocs.io/en/latest/notebooks/tutorial.html#niche-analysis
+    # https://monkeybread.readthedocs.io/page/notebooks/tutorial.html#niche-analysis
     return sc.pp.scale(profile, zero_center=True) if scale else profile
 
 

@@ -382,22 +382,7 @@ def nhood_enrichment(
     normalization = normalize_choice(normalization, _NORM_CODES, name="normalization")
     handle_nan = normalize_choice(handle_nan, ("keep", "zero"), name="handle_nan")
 
-    adj = adata.obsp[connectivity_key]
-    if not issparse(adj):
-        raise TypeError(
-            f"Expected `adata.obsp[{connectivity_key!r}]` to be a sparse matrix, found `{type(adj).__name__}`."
-        )
-    # CSC has `indices`/`indptr` too, but column-wise: without this the counts come out transposed
-    adj = adj.tocsr()
-    # The kernels read `indices`/`indptr` only, so anything the CSR stores is counted as an edge:
-    # a stored zero (what pruning in place, `adj.data[mask] = 0`, leaves behind) and each half of a
-    # duplicated `(i, j)` entry, which scipy defines as one edge whose value is the sum. Copy before
-    # canonicalizing -- `tocsr()` hands back the caller's own matrix when it is already CSR, and
-    # `count_nonzero()` cannot be used to test for this because it sums duplicates in place.
-    if not adj.has_canonical_format or (adj.data == 0).any():
-        adj = adj.copy()
-        adj.sum_duplicates()
-        adj.eliminate_zeros()
+    adj = _as_canonical_csr(adata.obsp[connectivity_key], key=connectivity_key)
     original_clust = adata.obs[cluster_key]
     # `.cat.codes` already holds each cell's index into `cat.categories`. NaN shows up as `-1`,
     # which `ndt` would wrap into a huge cluster id, so reject it rather than let it index out of
@@ -705,8 +690,9 @@ def interaction_matrix(
     if not len(cats):
         raise RuntimeError(f"After removing NaNs in `adata.obs[{cluster_key!r}]`, none remain.")
 
-    g = adata.obsp[connectivity_key]
-    g = g[mask, :][:, mask]
+    g = _as_canonical_csr(adata.obsp[connectivity_key], key=connectivity_key)
+    if not mask.all():
+        g = g[mask, :][:, mask]
     n_cats = len(cats.cat.categories)
 
     g_data = g.data if weights else np.broadcast_to(1, shape=len(g.data))
@@ -742,6 +728,21 @@ def _interaction_matrix(
             cur_col = cats[j]
             output[cur_row, cur_col] += val
     return output
+
+
+def _as_canonical_csr(adj: Any, *, key: str) -> CSBase:
+    """Coerce a connectivity graph to canonical CSR without stored zeros, copying before mutating."""
+    if not issparse(adj):
+        raise TypeError(f"Expected `adata.obsp[{key!r}]` to be a sparse matrix, found `{type(adj).__name__}`.")
+    # CSC has `indices`/`indptr` too, but column-wise: without this the counts come out transposed
+    adj = adj.tocsr()
+    # The kernels count every stored entry as an edge, so drop stored zeros and merge duplicates.
+    # Copy first: `tocsr()` returns the caller's own matrix when it is already CSR.
+    if not adj.has_canonical_format or (adj.data == 0).any():
+        adj = adj.copy()
+        adj.sum_duplicates()
+        adj.eliminate_zeros()
+    return adj
 
 
 def _symmetric_adjacency(conn: Any) -> csr_matrix:

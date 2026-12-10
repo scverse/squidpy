@@ -1,3 +1,0 @@
-[submodule "docs/notebooks"]
-	path = docs/notebooks
-	url = https://github.com/scverse/squidpy-tutorials
