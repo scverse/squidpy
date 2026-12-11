@@ -1073,8 +1073,9 @@ def test_key_added_defaults_reproduce_the_derived_names():
 
 
 def test_leiden_clusterer_caps_scanpy_n_jobs_to_numba_threads(monkeypatch):
-    # pynndescent (used from 8192 cells) passes settings.n_jobs to numba.set_num_threads, which raises above
-    # NUMBA_NUM_THREADS. Record what neighbors sees on a small input instead of compiling pynndescent.
+    # From 8192 cells, sc.pp.neighbors uses pynndescent, which passes sc.settings.n_jobs to numba.set_num_threads
+    # and raises above NUMBA_NUM_THREADS (scanpy#4548). We check the value neighbors sees on 200 cells instead,
+    # because compiling pynndescent takes minutes on a fresh CI runner.
     import numba
 
     from squidpy.gr._clusterers import LeidenClusterer
