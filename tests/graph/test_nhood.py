@@ -340,29 +340,36 @@ def _asymmetric_adata(n: int = 200, n_cls: int = 4) -> AnnData:
     return adata
 
 
+def _counts(func, adata: AnnData) -> np.ndarray:
+    if func is nhood_enrichment:
+        return nhood_enrichment(adata, cluster_key=_CK, n_perms=5, rng=0, n_jobs=1, copy=True).counts
+    return interaction_matrix(adata, cluster_key=_CK, copy=True)
+
+
+@pytest.mark.parametrize("func", [nhood_enrichment, interaction_matrix])
 @pytest.mark.parametrize(
     "convert",
     [sp.csr_matrix, sp.csr_array, sp.csc_matrix, sp.csc_array],
     ids=["csr_matrix", "csr_array", "csc_matrix", "csc_array"],
 )
-def test_sparse_formats_agree(convert):
+def test_sparse_formats_agree(convert, func):
     """CSC exposes ``indices``/``indptr`` too, but column-wise -- it must not yield the transpose."""
     adata = _asymmetric_adata()
-    kw = {"cluster_key": _CK, "n_perms": 5, "rng": 0, "n_jobs": 1, "copy": True}
-    reference = nhood_enrichment(adata, **kw)
-    assert not np.array_equal(reference.counts, reference.counts.T), "asymmetry must reach the counts"
+    reference = _counts(func, adata)
+    assert not np.array_equal(reference, reference.T), "asymmetry must reach the counts"
 
     adata.obsp[Key.obsp.spatial_conn()] = convert(adata.obsp[Key.obsp.spatial_conn()])
-    np.testing.assert_array_equal(nhood_enrichment(adata, **kw).counts, reference.counts)
+    np.testing.assert_array_equal(_counts(func, adata), reference)
 
 
+@pytest.mark.parametrize("func", [nhood_enrichment, interaction_matrix])
 @pytest.mark.parametrize("densify", [np.asarray, np.asmatrix], ids=["ndarray", "matrix"])
-def test_dense_connectivity_raises(densify):
+def test_dense_connectivity_raises(densify, func):
     """A dense ``obsp`` has no ``indices``/``indptr``; refuse it instead of densifying or crashing."""
     adata = _asymmetric_adata()
     adata.obsp[Key.obsp.spatial_conn()] = densify(adata.obsp[Key.obsp.spatial_conn()].toarray())
     with pytest.raises(TypeError, match=r"to be a sparse matrix, found"):
-        nhood_enrichment(adata, cluster_key=_CK, n_perms=5, rng=0, copy=True)
+        _counts(func, adata)
 
 
 def _nan_cluster(adata: AnnData) -> None:
@@ -427,7 +434,8 @@ def test_centrality_scores_single_score(nhood_data: AnnData, show_progress_bar: 
     assert list(df.columns) == ["degree_centrality"]
 
 
-def test_duplicate_entries_count_once():
+@pytest.mark.parametrize("func", [nhood_enrichment, interaction_matrix])
+def test_duplicate_entries_count_once(func):
     """scipy defines a repeated ``(i, j)`` as one edge whose value is the sum, not two edges."""
     adj = sp.csr_matrix((np.array([1.0, 1.0, 1.0, 1.0]), np.array([1, 1, 2, 0]), np.array([0, 3, 4, 4])), shape=(3, 3))
     before = (adj.nnz, adj.indices.copy(), adj.data.copy())
@@ -437,8 +445,7 @@ def test_duplicate_entries_count_once():
         obsp={Key.obsp.spatial_conn(): adj},
     )
 
-    result = nhood_enrichment(adata, cluster_key=_CK, n_perms=5, rng=0, copy=True)
-    np.testing.assert_array_equal(result.counts, [[0, 2], [1, 0]])
+    np.testing.assert_array_equal(_counts(func, adata), [[0, 2], [1, 0]])
 
     # canonicalizing must happen on a copy: `count_nonzero()` would have summed these in place
     stored = adata.obsp[Key.obsp.spatial_conn()]
@@ -449,7 +456,8 @@ def test_duplicate_entries_count_once():
     )
 
 
-def test_stored_zeros_are_not_edges():
+@pytest.mark.parametrize("func", [nhood_enrichment, interaction_matrix])
+def test_stored_zeros_are_not_edges(func):
     """Pruning a graph in place leaves explicit zeros behind; they must not count as neighbors."""
     adata = _asymmetric_adata(n=120, n_cls=3)
     adj = adata.obsp[Key.obsp.spatial_conn()].copy()
@@ -464,8 +472,7 @@ def test_stored_zeros_are_not_edges():
     expected = adata.copy()
     expected.obsp[Key.obsp.spatial_conn()] = pruned
 
-    kw = {"cluster_key": _CK, "n_perms": 20, "rng": 0, "n_jobs": 1, "copy": True}
-    np.testing.assert_array_equal(nhood_enrichment(adata, **kw).counts, nhood_enrichment(expected, **kw).counts)
+    np.testing.assert_array_equal(_counts(func, adata), _counts(func, expected))
     # and the caller's matrix is left as they gave it
     assert adata.obsp[Key.obsp.spatial_conn()].nnz == adj.nnz
 
