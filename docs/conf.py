@@ -1,7 +1,7 @@
 # -- Path setup --------------------------------------------------------------
 from __future__ import annotations
 
-import sys
+import re
 from datetime import datetime
 from functools import cache
 from importlib.metadata import metadata
@@ -11,8 +11,10 @@ from scverse_doc.config import DEFAULTS
 from scverse_doc.registry import intersphinx
 from sphinx.application import Sphinx
 
-sys.path.insert(0, str(Path(__file__).parent))
-from build_agent_docs import alternate_link, llms_txt  # noqa: E402
+# llms.txt and the Markdown copies of the notebooks it links to are built by scverse/agent-docs.
+# The Markdown copies are served from https://scverse.org/squidpy/ (gh-pages), llms.txt from the docs root.
+LLMS_TXT = Path(__file__).parent / "_extra" / "llms.txt"
+MARKDOWN_COPIES = set(re.findall(r"https://scverse\.org/squidpy/(\S+?)\.md\)", LLMS_TXT.read_text()))
 
 info = metadata("squidpy")
 project = info["Name"]
@@ -149,6 +151,7 @@ linkcheck_ignore = [
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ["_static"]
+html_extra_path = ["_extra"]  # llms.txt at the root of each docs version
 html_logo = "_static/img/squidpy_horizontal.png"
 html_theme_options = {
     "secondary_accent": True,
@@ -201,18 +204,14 @@ def _append_default(app, what, name, obj, options, lines) -> None:  # type: igno
 
 
 def _add_markdown_alternate(app, pagename, templatename, context, doctree) -> None:  # type: ignore[no-untyped-def]
-    if link := alternate_link(pagename):
+    """Point notebook pages that have a Markdown copy to it."""
+    if (rel := pagename.removeprefix("notebooks/")) in MARKDOWN_COPIES:
+        link = f'<link rel="alternate" type="text/markdown" href="https://scverse.org/squidpy/{rel}.md">'
         context["metatags"] = context.get("metatags", "") + link
-
-
-def _write_llms_txt(app: Sphinx, exception: Exception | None) -> None:
-    if exception is None and app.builder.format == "html":
-        (Path(app.outdir) / "llms.txt").write_text(llms_txt())
 
 
 def setup(app: Sphinx) -> None:
     app.connect("html-page-context", _add_markdown_alternate)
-    app.connect("build-finished", _write_llms_txt)
     app.connect("builder-inited", lambda _app: _params_defaults())
     app.connect("autodoc-process-docstring", _append_default)
     app.add_css_file("css/custom.css")
