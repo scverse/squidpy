@@ -9,11 +9,11 @@ import numba.types as nt
 import numpy as np
 import pandas as pd
 from anndata import AnnData
-from numba import njit, prange
 from scanpy import logging as logg
 from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
 from scipy.sparse import spmatrix
+from scipy.spatial import cKDTree
 from sklearn.metrics import pairwise_distances
 from sklearn.preprocessing import normalize
 from spatialdata import SpatialData
@@ -30,8 +30,10 @@ from squidpy._utils import (
     SigQueue,
     deprecated_params,
     deprecated_randomness_param,
+    get_n_numba_threads,
     get_n_processes,
     parallelize,
+    thread_map,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
 from squidpy.gr._utils import (
@@ -302,87 +304,40 @@ def _score_helper(
     return score_perms
 
 
-@njit(parallel=True, fastmath=True, cache=True)
-def _occur_count(  # noqa: PLR0917, numba requires positional arguments
-    spatial_x: NDArrayA, spatial_y: NDArrayA, thresholds: NDArrayA, label_idx: NDArrayA, n: int, k: int, l_val: int
-) -> NDArrayA:
-    # Allocate a 2D array to store a flat local result per point.
-    k2 = k * k
-    local_results = np.zeros((n, l_val * k2), dtype=np.int32)
+def _occur_count(spatial: NDArrayA, thresholds: NDArrayA, labs: NDArrayA, k: int, n_jobs: int) -> NDArrayA:
+    """Count ordered pairs ``i != j`` with ``|x_i - x_j| <= thresholds[r]``, per label pair and threshold.
 
-    for i in prange(n):
-        for j in range(n):
-            if i == j:
-                continue
-            dx = spatial_x[i] - spatial_x[j]
-            dy = spatial_y[i] - spatial_y[j]
-            d2 = dx * dx + dy * dy
-
-            pair = label_idx[i] * k + label_idx[j]  # fixed in r-loop
-            base = pair * l_val  # first cell for that pair
-
-            for r in range(l_val):
-                if d2 <= thresholds[r]:
-                    local_results[i][base + r] += 1
-
-    # reduction and reshape stay the same
-    result_flat = local_results.sum(axis=0)
-    result: NDArrayA = result_flat.reshape(k, k, l_val)
-
-    return result
-
-
-@njit(parallel=True, fastmath=True, cache=True)
-def _co_occurrence_helper(v_x: NDArrayA, v_y: NDArrayA, v_radium: NDArrayA, labs: NDArrayA) -> NDArrayA:
+    One KD-tree per label and dual-tree counting (:meth:`scipy.spatial.cKDTree.count_neighbors`):
+    memory stays linear in the number of points, and groups of points entirely within, or entirely
+    beyond, a radius are counted at once instead of pair by pair. Tree builds and label pairs run in
+    ``n_jobs`` threads (both release the GIL).
     """
-    Fast co-occurrence probability computation using the new numba-accelerated counting.
+    trees = thread_map(lambda c: cKDTree(spatial[labs == c]), range(k), n_jobs=n_jobs)
+    pairs = [(a, b) for a in range(k) for b in range(a, k)]  # counts are symmetric in the label pair
 
-    Parameters
-    ----------
-    v_x : np.ndarray, float64
-         x-coordinates.
-    v_y : np.ndarray, float64
-         y-coordinates.
-    v_radium : np.ndarray, float64
-         Distance thresholds (in ascending order).
-    labs : np.ndarray
-         Cluster labels (as integers).
+    def count(pair: tuple[int, int]) -> NDArrayA:
+        a, b = pair
+        c = trees[a].count_neighbors(trees[b], thresholds, cumulative=True)
+        return c - trees[a].n if a == b else c  # each point is at distance 0 from itself
 
-    Returns
-    -------
-    occ_prob : np.ndarray
-         A 3D array of shape (k, k, len(v_radium)-1) containing the co-occurrence probabilities.
-    labs_unique : np.ndarray
-         Array of unique labels.
-    """
-    n = len(v_x)
-    labs_unique = np.unique(labs)
-    k = len(labs_unique)
-    # l_val is the number of bins; here we assume the thresholds come from v_radium[1:].
-    l_val = len(v_radium) - 1
-    # Compute squared thresholds from the interval (skip the first value)
-    thresholds = (v_radium[1:]) ** 2
+    counts = np.zeros((k, k, len(thresholds)), dtype=np.int64)
+    for (a, b), c in zip(pairs, thread_map(count, pairs, n_jobs=n_jobs), strict=True):
+        counts[a, b] = counts[b, a] = c
+    return counts
 
-    # Compute co-occurence counts.
-    counts = _occur_count(v_x, v_y, thresholds, labs, n, k, l_val)
 
-    occ_prob = np.zeros((k, k, l_val), dtype=np.float64)
+def _occur_prob(counts: NDArrayA) -> NDArrayA:
+    """``occ[i, c, r] = P(i | c, r) / P(i | r)``; 0 where a label has no pairs at ``r``."""
     row_sums = counts.sum(axis=0)
-    totals = row_sums.sum(axis=0)
-
-    for r in prange(l_val):
-        probs = row_sums[:, r] / totals[r]
-        for c in range(k):
-            for i in range(k):
-                if probs[i] != 0.0 and row_sums[c, r] != 0.0:
-                    occ_prob[i, c, r] = (counts[c, i, r] / row_sums[c, r]) / probs[i]
-
-    return occ_prob
+    probs = row_sums / row_sums.sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        occ = counts.transpose(1, 0, 2) / row_sums[None] / probs[:, None]
+    return np.nan_to_num(occ, nan=0.0, posinf=0.0)
 
 
 @d.dedent
 @old_positionals("cluster_key", "spatial_key", "interval", "copy")
-@deprecated_params({"n_splits": "1.10.0", "n_jobs": "1.10.0", "backend": "1.10.0", "show_progress_bar": "1.10.0"})
+@deprecated_params({"n_splits": "1.10.0", "backend": "1.10.0", "show_progress_bar": "1.10.0"})
 def co_occurrence(
     adata: AnnData | SpatialData,
     *,
@@ -391,6 +346,7 @@ def co_occurrence(
     interval: int | NDArrayA = 50,
     copy: bool = False,
     table_key: str | None = None,
+    n_jobs: int | None = None,
 ) -> tuple[NDArrayA, NDArrayA] | None:
     """
     Compute co-occurrence probability of clusters.
@@ -405,6 +361,7 @@ def co_occurrence(
         Distances interval at which co-occurrence is computed. If :class:`int`, uniformly spaced interval
         of the given size will be used.
     %(copy)s
+    %(n_jobs_threads)s
 
     Returns
     -------
@@ -421,28 +378,27 @@ def co_occurrence(
     _assert_categorical_obs(adata, key=cluster_key)
     _assert_spatial_basis(adata, key=spatial_key)
 
-    spatial = adata.obsm[spatial_key].astype(fp)
+    spatial = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
     original_clust = adata.obs[cluster_key]
-    labs = original_clust.cat.codes.to_numpy().astype(ip)  # same mapping, without a per-cell loop
+    labs = original_clust.cat.codes.to_numpy().astype(ip)
     if (labs < 0).any():
-        # code -1 would index out of bounds in the kernel (the old per-cell dict raised KeyError)
         raise ValueError(f"`adata.obs[{cluster_key!r}]` contains missing values.")
 
     # create intervals thresholds
     if isinstance(interval, int):
         thresh_min, thresh_max = _find_min_max(spatial)
-        interval = np.linspace(thresh_min, thresh_max, num=interval, dtype=fp)
+        interval = np.linspace(thresh_min, thresh_max, num=interval, dtype=np.float64)
     else:
-        interval = np.array(sorted(interval), dtype=fp, copy=True)
+        interval = np.array(sorted(interval), dtype=np.float64, copy=True)
     if len(interval) <= 1:
         raise ValueError(f"Expected interval to be of length `>= 2`, found `{len(interval)}`.")
 
-    spatial_x = spatial[:, 0]
-    spatial_y = spatial[:, 1]
-
-    # Compute co-occurrence probabilities using the fast numba routine.
-    out = _co_occurrence_helper(spatial_x, spatial_y, interval, labs)
-    start = logg.info(f"Calculating co-occurrence probabilities for `{len(interval)}` intervals")
+    n_jobs = get_n_numba_threads(n_jobs)
+    start = logg.info(
+        f"Calculating co-occurrence probabilities for `{len(interval)}` intervals using `{n_jobs}` thread(s)"
+    )
+    k = len(original_clust.cat.categories)
+    out = _occur_prob(_occur_count(spatial[:, :2], interval[1:], labs, k, n_jobs))
 
     if copy:
         logg.info("Finish", time=start)
