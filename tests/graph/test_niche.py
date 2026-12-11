@@ -1072,17 +1072,30 @@ def test_key_added_defaults_reproduce_the_derived_names():
     assert "utag_niche_res=1.0" in adata.obs.columns
 
 
-@pytest.mark.timeout(120)
 def test_leiden_clusterer_caps_scanpy_n_jobs_to_numba_threads(monkeypatch):
-    # >=8192 cells so scanpy uses pynndescent, which passes settings.n_jobs to numba.set_num_threads
+    # pynndescent (scanpy's kNN backend from 8192 cells) calls numba.set_num_threads(settings.n_jobs), which
+    # raises above NUMBA_NUM_THREADS. Replay that call in front of the real neighbors on a small input, so the
+    # test needs neither 8192 cells nor pynndescent's numba compilation (minutes on a cold CI runner).
     import numba
 
     from squidpy.gr._clusterers import LeidenClusterer
 
+    neighbors = sc.pp.neighbors
+    seen = []
+
+    def neighbors_like_pynndescent(*args, **kwargs):
+        seen.append(sc.settings.n_jobs)
+        before = numba.get_num_threads()
+        numba.set_num_threads(sc.settings.n_jobs)
+        numba.set_num_threads(before)
+        return neighbors(*args, **kwargs)
+
     monkeypatch.setattr(sc.settings, "n_jobs", numba.config.NUMBA_NUM_THREADS + 1)
-    X = np.random.default_rng(0).normal(size=(9000, 4)).astype(np.float32)
+    monkeypatch.setattr(sc.pp, "neighbors", neighbors_like_pynndescent)
+    X = np.random.default_rng(0).normal(size=(200, 4)).astype(np.float32)
     labels = LeidenClusterer(random_state=0).fit(X).labels_
-    assert len(labels) == 9000
+    assert len(labels) == 200
+    assert seen == [numba.config.NUMBA_NUM_THREADS]
     assert sc.settings.n_jobs == numba.config.NUMBA_NUM_THREADS + 1
 
 
