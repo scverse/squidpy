@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import warnings
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from typing import Any, Literal
 
 import numba.types as nt
 import numpy as np
 import pandas as pd
 from anndata import AnnData
+from fast_array_utils import graph
 from numba import njit, prange
 from scanpy import logging as logg
-from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
 from scipy.sparse import spmatrix
 from sklearn.metrics import pairwise_distances
@@ -19,19 +21,18 @@ from sklearn.preprocessing import normalize
 from spatialdata import SpatialData
 from statsmodels.stats.multitest import multipletests
 
-from squidpy._compat import old_positionals
+from squidpy._compat import SKIP_OWN_FRAMES, old_positionals
 from squidpy._constants._pkg_constants import Key
 from squidpy._docs import d, inject_docs
 from squidpy._utils import (
     NDArrayA,
     RNGLike,
     SeedLike,
-    Signal,
-    SigQueue,
     deprecated_params,
     deprecated_randomness_param,
-    get_n_processes,
-    parallelize,
+    get_n_numba_threads,
+    numba_threads,
+    progress_bar,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
 from squidpy.gr._utils import (
@@ -53,6 +54,7 @@ fp = np.float32
 bl = nt.boolean
 
 
+# TODO: turn the ``fast_array_utils.graph`` literals in the docstring into :func: links once it is released
 @d.dedent
 @inject_docs(key=Key.obsp.spatial_conn())
 @old_positionals(
@@ -72,6 +74,7 @@ bl = nt.boolean
     "backend",
     "show_progress_bar",
 )
+@deprecated_params({"backend": "1.10.0"})
 @deprecated_randomness_param
 def spatial_autocorr(
     adata: AnnData | SpatialData,
@@ -89,7 +92,7 @@ def spatial_autocorr(
     use_raw: bool = False,
     copy: bool = False,
     n_jobs: int | None = None,
-    backend: str = "loky",
+    working_memory: int | None = None,
     show_progress_bar: bool = True,
     table_key: str | None = None,
 ) -> pd.DataFrame | None:
@@ -104,6 +107,27 @@ def spatial_autocorr(
         ``'pval_norm'`` for Geary's C differ from earlier versions. Permutation-based p-values
         (``'pval_sim'``, ``'pval_z_sim'``) are unaffected.
         See `#1183 <https://github.com/scverse/squidpy/issues/1183>`_.
+
+    .. versionchanged:: 1.9.0
+        The statistics come from ``fast_array_utils.graph.morans_i`` and ``fast_array_utils.graph.gearys_c``.
+        This changes the results as follows.
+
+        - Permutations move the values over the fixed graph (``P W P^T``), the randomization null of :cite:`pysal`.
+          Before, only the rows of the graph were shuffled. With this null and its random stream, ``'var_sim'``,
+          ``'pval_sim'`` and ``'pval_z_sim'`` differ from earlier versions. ``'I'``, ``'C'``,
+          ``'var_norm'`` and ``'pval_norm'`` don't use the permutations, so the null doesn't change them.
+        - ``'pval_sim'`` counts the permutations that tie with the observed score in both tails.
+        - With ``two_tailed = True``, ``'pval_sim'`` and ``'pval_z_sim'`` are doubled too (at most 1).
+          Before, only ``'pval_norm'`` was.
+        - Upper-tail p-values are computed with the survival function, so they no longer round to 0
+          from a z-score of about 8.3. ``'pval_z_sim'`` is NaN where ``'var_sim'`` is 0.
+        - Features that are constant or contain NaN get NaN p-values with a warning. The correction of
+          the p-values leaves them out, so the corrected p-values of the other features can change.
+        - Integer and boolean graphs are row-normalized with ``transformation = True``, and their
+          ``'var_norm'`` is computed in float64.
+        - CSC and dense graphs are accepted. Before, they raised an error.
+        - ``n_jobs`` is a number of numba threads, and `None` uses all ``NUMBA_NUM_THREADS`` threads
+          instead of one process. ``backend`` has no effect.
 
     %(seed_versionchanged)s
 
@@ -137,7 +161,8 @@ def spatial_autocorr(
     %(n_perms)s
         If `None`, only p-values under normality assumption are computed.
     two_tailed
-        If `True`, p-values are two-tailed, otherwise they are one-tailed.
+        If `True`, the p-values ``'pval_norm'``, ``'pval_sim'`` and ``'pval_z_sim'`` are two-tailed
+        (twice the one-tailed p-value, at most 1), otherwise they are one-tailed.
     %(corr_method)s
     use_raw
         Whether to access :attr:`anndata.AnnData.raw`. Only used when ``attr = 'X'``.
@@ -148,7 +173,19 @@ def spatial_autocorr(
         Which attribute of :class:`~anndata.AnnData` to access. See ``genes`` parameter for more information.
     %(rng)s
     %(copy)s
-    %(parallelize)s
+    %(n_jobs_threads)s
+        Called from a thread other than the main thread, such as a thread pool or the threaded scheduler
+        of dask, the computation runs on that thread alone.
+    working_memory
+        Bytes for the buffers that a larger budget makes faster.
+        Half of it holds a block of features and the rest a batch of permutations.
+        With `None`, the blocks hold up to 384 MiB and the batches 128 permutations, which takes about 1 KiB
+        per cell. For example, Moran's I of 100 genes on 8.7M cells with 100 permutations peaks at about
+        10 GiB with `None` and at 4.5 GiB with ``2**30``. For large data, pass a budget such as ``2 * 2**30``.
+        The results don't depend on it. See ``fast_array_utils.graph.morans_i`` for details.
+    show_progress_bar
+        Whether to show a progress bar over the permutations. It advances once per batch of up to 128
+        permutations, so with ``n_perms = 100`` it jumps from 0 to 100 in one step.
 
     Returns
     -------
@@ -164,6 +201,9 @@ def spatial_autocorr(
         - `'pval_z_sim'` - p-value based on standard normal approximation from permutations.
         - `'pval_sim'` - p-value based on permutations.
         - `'var_sim'` - variance of `'score'` from permutations.
+
+    Features that are constant or contain NaN get NaN statistics and p-values, with a warning,
+    and the correction of the p-values leaves them out.
 
     Otherwise, modifies the ``adata`` with the following key:
 
@@ -184,19 +224,19 @@ def spatial_autocorr(
 
         if not use_raw:
             subset = adata[:, genes]
-            return (subset.X if layer is None else subset.layers[layer]).T, genes
+            return subset.X if layer is None else subset.layers[layer], genes
         if adata.raw is None:
             raise AttributeError("No `.raw` attribute found. Try specifying `use_raw=False`.")
         genes = list(set(genes) & set(adata.raw.var_names))
-        return adata.raw[:, genes].X.T, genes
+        return adata.raw[:, genes].X, genes
 
     def extract_obs(adata: AnnData, cols: str | Sequence[str] | None) -> tuple[NDArrayA | spmatrix, Sequence[Any]]:
         if cols is None:
             df = adata.obs.select_dtypes(include=np.number)
-            return df.T.to_numpy(), df.columns
+            return df.to_numpy(), df.columns
         if isinstance(cols, str):
             cols = [cols]
-        return adata.obs[cols].T.to_numpy(), cols
+        return adata.obs[cols].to_numpy(), cols
 
     def extract_obsm(adata: AnnData, ixs: int | Sequence[int] | None) -> tuple[NDArrayA | spmatrix, Sequence[Any]]:
         assert_key_in_adata(adata, layer, attr="obsm")
@@ -204,7 +244,7 @@ def spatial_autocorr(
             ixs = list(np.arange(adata.obsm[layer].shape[1]))
         ixs = list(np.ravel([ixs]))
 
-        return adata.obsm[layer][:, ixs].T, ixs
+        return adata.obsm[layer][:, ixs], ixs
 
     attr = normalize_choice(attr, ("obs", "X", "obsm"), name="attr")
     if attr == "X":
@@ -218,52 +258,54 @@ def spatial_autocorr(
     params = {"mode": mode, "transformation": transformation, "two_tailed": two_tailed}
 
     if mode == "moran":
-        params["func"] = morans_i
+        params["func"] = graph.morans_i
         params["stat"] = "I"
         params["expected"] = -1.0 / (adata.shape[0] - 1)  # expected score
         params["ascending"] = False
     elif mode == "geary":
-        params["func"] = gearys_c
+        params["func"] = graph.gearys_c
         params["stat"] = "C"
         params["expected"] = 1.0
         params["ascending"] = True
     else:
         raise NotImplementedError(f"Mode `{mode}` is not yet implemented.")
 
-    g = adata.obsp[connectivity_key].copy()
-    if transformation:  # row-normalize
-        normalize(g, norm="l1", axis=1, copy=False)
+    g = adata.obsp[connectivity_key]
+    if transformation:  # row-normalize, into a copy (in place, `normalize` would skip a CSC graph)
+        g = normalize(g, norm="l1", axis=1)
 
-    score = params["func"](g, vals)  # type: ignore
-
-    n_jobs = get_n_processes(n_jobs)
-    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` core(s)")
+    n_jobs = get_n_numba_threads(n_jobs)
+    start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` thread(s)")
     if n_perms is not None:
         assert_positive(n_perms, name="n_perms")
-        perms = list(np.arange(n_perms))
-        rngs = np.random.default_rng(rng).spawn(n_perms)
+    with numba_threads(n_jobs), _perm_progress(n_perms, show=show_progress_bar) as progress:
+        res = params["func"](  # type: ignore
+            g, vals, n_perms=n_perms or 0, rng=rng, working_memory=working_memory, progress=progress
+        )
+    score = res.statistic
+    if n_undefined := int(np.isnan(score).sum()):
+        warnings.warn(
+            f"{n_undefined} variables were constant or contain NaN, will return nan for these.",
+            UserWarning,
+            skip_file_prefixes=SKIP_OWN_FRAMES,
+        )
 
-        score_perms = parallelize(
-            _score_helper,
-            collection=perms,
-            extractor=np.concatenate,
-            n_jobs=n_jobs,
-            backend=backend,
-            show_progress_bar=show_progress_bar,
-        )(mode=mode, g=g, vals=vals, rngs=rngs)
-    else:
-        score_perms = None
-
-    with np.errstate(divide="ignore"):
-        pval_results = _p_value_calc(score, score_perms, g, params)
+    # a constant feature has a NaN score; one whose permutations all score alike has `var_sim == 0`
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pval_results = _p_value_calc(score, res.perm, g, params)
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
     df = pd.DataFrame(data_dict, index=index)
 
     if corr_method is not None:
         for pv in filter(lambda x: "pval" in x, df.columns):
-            _, pvals_adj, _, _ = multipletests(df[pv].values, alpha=0.05, method=corr_method)
-            df[f"{pv}_{corr_method}"] = pvals_adj
+            pvals = df[pv].to_numpy(dtype=np.float64)
+            # correct the defined p-values among themselves: `multipletests` would spread a NaN over all
+            defined = np.isfinite(pvals)
+            adj = np.full(pvals.shape, np.nan)
+            if defined.any():
+                _, adj[defined], _, _ = multipletests(pvals[defined], alpha=0.05, method=corr_method)
+            df[f"{pv}_{corr_method}"] = adj
 
     df.sort_values(by=params["stat"], ascending=params["ascending"], inplace=True)
 
@@ -276,30 +318,17 @@ def spatial_autocorr(
     _save_data(adata, attr="uns", key=mode_str + stat_str, data=df, time=start)
 
 
-def _score_helper(
-    perms: Sequence[int],
-    mode: Literal["moran", "geary"],
-    g: spmatrix,
-    vals: NDArrayA,
-    rngs: Sequence[np.random.Generator],
-    *,
-    queue: SigQueue | None = None,
-) -> pd.DataFrame:
-    score_perms = np.empty((len(perms), vals.shape[0]))
-    func = morans_i if mode == "moran" else gearys_c
+@contextmanager
+def _perm_progress(n_perms: int | None, *, show: bool) -> Generator[Callable[[int], object] | None]:
+    """A bar over the permutations and the ``progress`` callback that advances it, or `None` without a bar.
 
-    for i, p in enumerate(perms):
-        rng = rngs[p]
-        idx_shuffle = rng.permutation(g.shape[0])
-        score_perms[i, :] = func(g[idx_shuffle, :], vals)
-
-        if queue is not None:
-            queue.put(Signal.UPDATE)
-
-    if queue is not None:
-        queue.put(Signal.FINISH)
-
-    return score_perms
+    ``fast_array_utils.graph`` calls it with the number of permutations done so far.
+    """
+    if not show or not n_perms:
+        yield None
+        return
+    with progress_bar(total=n_perms, unit="permutation") as pbar:
+        yield lambda n_done: pbar.update(n_done - pbar.n)
 
 
 @njit(parallel=True, fastmath=True, cache=True)
@@ -467,7 +496,7 @@ def _find_min_max(spatial: NDArrayA) -> tuple[float, float]:
 
 def _p_value_calc(
     score: NDArrayA,
-    sims: NDArrayA | None,
+    sims: graph.PermStats | None,
     weights: spmatrix | NDArrayA,
     params: dict[str, Any],
 ) -> dict[str, Any]:
@@ -479,7 +508,9 @@ def _p_value_calc(
     score
         (n_features,).
     sims
-        (n_simulations, n_features).
+        Permutation null per feature, from ``fast_array_utils.graph``.
+    weights
+        The spatial connectivity graph, used for the analytic (normality) p-value.
     params
         Object to store relevant function parameters.
 
@@ -498,23 +529,20 @@ def _p_value_calc(
     if sims is None:
         return results
 
-    n_perms = sims.shape[0]
-    large_perm = (sims >= score).sum(axis=0)
-    # subtract total perm for negative values
-    large_perm[(n_perms - large_perm) < large_perm] = n_perms - large_perm[(n_perms - large_perm) < large_perm]
-    # get p-value based on permutation
-    p_sim: NDArrayA = (large_perm + 1) / (n_perms + 1)
+    # the smaller tail, ties counted in both: a sparse feature tied by most permutations is not significant
+    large_perm = np.minimum(sims.count_ge, sims.count_le)
+    # a constant feature has no score, so no permutation p-value either
+    p_sim: NDArrayA = np.where(np.isnan(score), np.nan, (large_perm + 1) / (sims.n_perms + 1))
 
     # get p-value based on standard normal approximation from permutations
-    e_score_sim = sims.sum(axis=0) / n_perms
-    se_score_sim = sims.std(axis=0)
-    z_sim = (score - e_score_sim) / se_score_sim
-    p_z_sim = np.empty(z_sim.shape)
+    var_sim = sims.var
+    # no z-score where every permutation scores alike
+    z_sim = np.where(var_sim > 0, (score - sims.mean) / np.sqrt(var_sim), np.nan)
+    p_z_sim = stats.norm.sf(np.abs(z_sim))  # the smaller tail
 
-    p_z_sim[z_sim > 0] = 1 - stats.norm.cdf(z_sim[z_sim > 0])
-    p_z_sim[z_sim <= 0] = stats.norm.cdf(z_sim[z_sim <= 0])
-
-    var_sim = np.var(sims, axis=0)
+    if params["two_tailed"]:
+        p_sim = np.minimum(2.0 * p_sim, 1.0)
+        p_z_sim *= 2.0
 
     results["pval_z_sim"] = p_z_sim
     results["pval_sim"] = p_sim
@@ -553,9 +581,8 @@ def _analytic_pval(score: NDArrayA, g: spmatrix | NDArrayA, params: dict[str, An
     seScore_norm = Vscore_norm ** (1 / 2.0)
 
     z_norm = (score - params["expected"]) / seScore_norm
-    p_norm = np.empty(score.shape)
-    p_norm[z_norm > 0] = 1 - stats.norm.cdf(z_norm[z_norm > 0])
-    p_norm[z_norm <= 0] = stats.norm.cdf(z_norm[z_norm <= 0])
+    # the smaller tail; `sf` keeps it above 0 far into the tail, where `1 - cdf` rounds to 0 from z = 8.3
+    p_norm = stats.norm.sf(np.abs(z_norm))
 
     if params["two_tailed"]:
         p_norm *= 2.0
@@ -569,6 +596,9 @@ def _g_moments(w: spmatrix | NDArrayA) -> tuple[float, float, float]:
 
     See `pysal <https://pysal.org/libpysal/_modules/libpysal/weights/weights.html#W>`_ implementation.
     """
+    if not np.issubdtype(w.dtype, np.floating):  # an int graph would overflow, a bool one would OR
+        w = w.astype(np.float64)
+
     # s0
     s0 = w.sum()
 

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 import numpy as np
 import pytest
+import scipy.sparse as sps
 from anndata import AnnData
 from pandas.testing import assert_frame_equal
+from scipy import stats
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
@@ -226,3 +230,108 @@ def test_use_raw(dummy_adata: AnnData):
     df = spatial_autocorr(dummy_adata, use_raw=True, copy=True)
 
     np.testing.assert_equal(sorted(df.index), sorted(var_names))
+
+
+def test_spatial_autocorr_progress_bar_without_ipywidgets(dummy_adata: AnnData, monkeypatch, capsys):
+    """In Jupyter without ipywidgets the bar falls back to text instead of raising."""
+    import tqdm.auto
+    import tqdm.notebook
+
+    monkeypatch.setattr(tqdm.auto, "tqdm", tqdm.notebook.tqdm)  # what `tqdm.auto` picks in a Jupyter kernel
+    monkeypatch.setattr(tqdm.notebook, "IProgress", None)
+    monkeypatch.setitem(sys.modules, "ipywidgets", None)
+
+    spatial_autocorr(dummy_adata, n_perms=10, rng=0, copy=True)
+    assert "10/10" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("transformation", [True, False])
+@pytest.mark.parametrize(("dtype", "weight"), [(np.bool_, 1), (np.int64, 10**6)])
+def test_spatial_autocorr_graph_dtype(dummy_adata: AnnData, dtype: type, weight: int, transformation: bool):
+    """Boolean and integer graphs give the result of the same float graph (no logical OR, no int64 overflow)."""
+    key = Key.obsp.spatial_conn()
+    ref = dummy_adata.copy()
+    ref.obsp[key] = (ref.obsp[key] > 0).astype(np.float64) * weight
+    other = dummy_adata.copy()
+    other.obsp[key] = ref.obsp[key].astype(dtype)
+
+    kw = {"mode": "moran", "transformation": transformation, "copy": True}
+    assert_frame_equal(spatial_autocorr(other, **kw), spatial_autocorr(ref, **kw))
+
+
+def _ring_graph(n: int):
+    """Each cell linked to its two ring neighbours: every cell has the same in- and out-degree."""
+    i = np.arange(n)
+    rows, cols = np.r_[i, i], np.r_[(i + 1) % n, (i - 1) % n]
+    return sps.csr_matrix((np.ones(2 * n), (rows, cols)), shape=(n, n))
+
+
+@pytest.mark.parametrize("mode", ["moran", "geary"])
+def test_spatial_autocorr_two_tailed(dummy_adata: AnnData, mode: str):
+    """``two_tailed`` doubles every p-value, capped at 1."""
+    kw = {"mode": mode, "copy": True, "rng": 0, "n_perms": 50, "corr_method": None}
+    one = spatial_autocorr(dummy_adata, two_tailed=False, **kw)
+    two = spatial_autocorr(dummy_adata, two_tailed=True, **kw).loc[one.index]
+    for col in ("pval_norm", "pval_sim", "pval_z_sim"):
+        np.testing.assert_allclose(two[col], np.minimum(2 * one[col], 1), rtol=1e-12, err_msg=col)
+    if mode == "moran":
+        assert (two["pval_sim"] == 1).any()  # the cap is exercised
+
+
+@pytest.mark.parametrize(("mode", "stat"), [("moran", "I"), ("geary", "C")])
+def test_spatial_autocorr_far_tail_and_degenerate_null(mode: str, stat: str):
+    """A strongly autocorrelated feature keeps a p-value above 0, and a feature whose permutations all
+    score alike gets no z-test."""
+    n = 400
+    X = np.zeros((n, 2))
+    X[:, 0] = np.sin(np.arange(n) * 2 * np.pi / n)  # smooth along the ring: z far above 8.3
+    X[5, 1] = 4.0  # one non-zero cell of a regular graph: every permutation gives the same score
+    adata = AnnData(sps.csr_matrix(X))
+    adata.var_names = ["smooth", "solo"]
+    adata.obsp[Key.obsp.spatial_conn()] = _ring_graph(n)
+
+    df = spatial_autocorr(adata, mode=mode, n_perms=20, rng=0, copy=True)
+    expected = -1 / (n - 1) if mode == "moran" else 1.0
+    z = np.abs(df.loc["smooth", stat] - expected) / np.sqrt(df.loc["smooth", "var_norm"])
+    assert 8.3 < z < 37
+    assert df.loc["smooth", "pval_norm"] > 0
+    np.testing.assert_allclose(df.loc["smooth", "pval_norm"], stats.norm.sf(z), rtol=1e-6)
+    assert df.loc["solo", "var_sim"] == 0
+    assert np.isnan(df.loc["solo", "pval_z_sim"])
+
+
+@pytest.mark.parametrize("n_perms", [None, 20])
+def test_spatial_autocorr_constant_feature(dummy_adata: AnnData, n_perms: int | None):
+    """A constant feature warns and gets NaN p-values, and the correction of the others leaves it out."""
+    dummy_adata.X[:, 0] = 1.0
+    const = dummy_adata.var_names[0]
+    with pytest.warns(UserWarning, match=r"^1 variables were constant or contain NaN"):
+        df = spatial_autocorr(dummy_adata, n_perms=n_perms, rng=0, copy=True)
+
+    pval_cols = [c for c in df.columns if "pval" in c]
+    assert df.loc[const, ["I", *pval_cols]].isna().all()
+    assert df.drop(index=const)[pval_cols].notna().all().all()
+
+
+@pytest.mark.parametrize("fmt", ["csc", "dense"])
+def test_spatial_autocorr_graph_format(dummy_adata: AnnData, fmt: str):
+    """CSC and dense graphs give the CSR result, and row normalization leaves the caller's graph alone."""
+    key = Key.obsp.spatial_conn()
+    kw = {"mode": "moran", "copy": True, "rng": 42, "n_perms": 50}
+    other = dummy_adata.copy()
+    other.obsp[key] = other.obsp[key].tocsc() if fmt == "csc" else other.obsp[key].toarray()
+    before = other.obsp[key].copy()
+
+    assert_frame_equal(spatial_autocorr(other, **kw), spatial_autocorr(dummy_adata, **kw))
+    after = other.obsp[key]
+    if fmt == "csc":
+        after, before = after.toarray(), before.toarray()
+    np.testing.assert_array_equal(after, before)
+
+
+def test_spatial_autocorr_off_main_thread(dummy_adata: AnnData):
+    """Called from a worker thread, the computation runs serially there and gives the same result."""
+    kw = {"copy": True, "rng": 42, "n_perms": 50}
+    with ThreadPoolExecutor(1) as pool:
+        df = pool.submit(spatial_autocorr, dummy_adata, **kw).result()
+    assert_frame_equal(df, spatial_autocorr(dummy_adata, **kw))

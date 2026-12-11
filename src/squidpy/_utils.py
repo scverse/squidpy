@@ -283,6 +283,20 @@ def numba_threads(n_jobs: int | None) -> Generator[None]:
         numba.set_num_threads(previous)
 
 
+def progress_bar(**kwargs: Any) -> Any:
+    """Make a :class:`tqdm.tqdm` bar that is a widget in Jupyter with :mod:`ipywidgets`, and text otherwise.
+
+    It redraws only when it advances, so logs of batch jobs don't fill with redraws.
+    ``kwargs`` are passed to :class:`tqdm.tqdm`.
+    """
+    try:
+        import ipywidgets  # noqa: F401
+        from tqdm.auto import tqdm
+    except ImportError:  # in Jupyter, `tqdm.auto` picks the widget, which needs ipywidgets
+        from tqdm.std import tqdm
+    return tqdm(**kwargs)
+
+
 def thread_map(
     fn: Callable[..., Any],
     items: Sequence[Any],
