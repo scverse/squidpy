@@ -1073,9 +1073,8 @@ def test_key_added_defaults_reproduce_the_derived_names():
 
 
 def test_leiden_clusterer_caps_scanpy_n_jobs_to_numba_threads(monkeypatch):
-    # pynndescent (scanpy's kNN backend from 8192 cells) calls numba.set_num_threads(settings.n_jobs), which
-    # raises above NUMBA_NUM_THREADS. Replay that call in front of the real neighbors on a small input, so the
-    # test needs neither 8192 cells nor pynndescent's numba compilation (minutes on a cold CI runner).
+    # pynndescent (used from 8192 cells) passes settings.n_jobs to numba.set_num_threads, which raises above
+    # NUMBA_NUM_THREADS. Record what neighbors sees on a small input instead of compiling pynndescent.
     import numba
 
     from squidpy.gr._clusterers import LeidenClusterer
@@ -1083,15 +1082,12 @@ def test_leiden_clusterer_caps_scanpy_n_jobs_to_numba_threads(monkeypatch):
     neighbors = sc.pp.neighbors
     seen = []
 
-    def neighbors_like_pynndescent(*args, **kwargs):
+    def recording_neighbors(*args, **kwargs):
         seen.append(sc.settings.n_jobs)
-        before = numba.get_num_threads()
-        numba.set_num_threads(sc.settings.n_jobs)
-        numba.set_num_threads(before)
         return neighbors(*args, **kwargs)
 
     monkeypatch.setattr(sc.settings, "n_jobs", numba.config.NUMBA_NUM_THREADS + 1)
-    monkeypatch.setattr(sc.pp, "neighbors", neighbors_like_pynndescent)
+    monkeypatch.setattr(sc.pp, "neighbors", recording_neighbors)
     X = np.random.default_rng(0).normal(size=(200, 4)).astype(np.float32)
     labels = LeidenClusterer(random_state=0).fit(X).labels_
     assert len(labels) == 200
