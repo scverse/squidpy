@@ -146,3 +146,16 @@ def test_ripley_L_csr_is_identity():
     # no edge correction, so L(d) is slightly below d near the border of the region
     np.testing.assert_allclose(obs[1:] / bins[1:, None], 1, atol=0.1)
     np.testing.assert_allclose(sims[1:].mean(axis=1) / bins[1:], 1, atol=0.1)
+
+
+@pytest.mark.parametrize("mode", ["F", "G", "L"])
+def test_ripley_pvalues_monte_carlo_bounds(adata_ripley: AnnData, mode: str):
+    """The observed pattern counts as one of the `n_simulations + 1` patterns, so no p-value is below 1 / (n + 1)."""
+    n_simulations = 9
+    res = ripley(adata_ripley, cluster_key=CLUSTER_KEY, mode=mode, n_simulations=n_simulations, copy=True, rng=0)
+    pvalues = res["pvalues"]
+
+    assert pvalues.min() >= 1 / (n_simulations + 1)
+    assert pvalues.max() <= 1
+    # at distance 0 the observed and every simulated statistic are 0, i.e. all tied
+    np.testing.assert_array_equal(pvalues[:, 0], 1)

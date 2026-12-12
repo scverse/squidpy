@@ -166,7 +166,9 @@ def ripley(
         obs_arr[i] = obs_stats
 
     sims = np.empty((n_simulations, len(bins)))
-    pvalues = np.ones((le.classes_.shape[0], len(bins)))
+    # the observation counts as one of the n_simulations + 1 patterns in both tails
+    pvalues_greater = np.ones((le.classes_.shape[0], len(bins)))
+    pvalues_less = np.ones((le.classes_.shape[0], len(bins)))
 
     for i in range(n_simulations):
         random_i = _ppp(hull, n_simulations=1, n_observations=n_observations, rng=sim_rngs[i])
@@ -182,11 +184,11 @@ def ripley(
             _, stats_i = _l_function(random_i, support, area, metric)
 
         for j in range(obs_arr.shape[0]):
-            pvalues[j] += stats_i >= obs_arr[j]
+            pvalues_greater[j] += stats_i >= obs_arr[j]
+            pvalues_less[j] += stats_i <= obs_arr[j]
         sims[i] = stats_i
 
-    pvalues /= n_simulations + 1
-    pvalues = np.minimum(pvalues, 1 - pvalues)
+    pvalues = np.minimum(pvalues_greater, pvalues_less) / (n_simulations + 1)
 
     obs_df = _reshape_res(obs_arr.T, columns=le.classes_, index=bins, var_name=cluster_key)
     sims_df = _reshape_res(sims.T, columns=np.arange(n_simulations), index=bins, var_name="simulations")
