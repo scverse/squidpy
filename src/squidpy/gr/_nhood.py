@@ -35,6 +35,7 @@ from squidpy._utils import (
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice, options_of
 from squidpy.gr._utils import (
+    _as_canonical_csr,
     _assert_categorical_obs,
     _assert_connectivity_key,
     _group_offsets,
@@ -728,21 +729,6 @@ def _interaction_matrix(
             cur_col = cats[j]
             output[cur_row, cur_col] += val
     return output
-
-
-def _as_canonical_csr(adj: Any, *, key: str) -> CSBase:
-    """Coerce a connectivity graph to canonical CSR without stored zeros, copying before mutating."""
-    if not issparse(adj):
-        raise TypeError(f"Expected `adata.obsp[{key!r}]` to be a sparse matrix, found `{type(adj).__name__}`.")
-    # CSC has `indices`/`indptr` too, but column-wise: without this the counts come out transposed
-    adj = adj.tocsr()
-    # The kernels count every stored entry as an edge, so drop stored zeros and merge duplicates.
-    # Copy first: `tocsr()` returns the caller's own matrix when it is already CSR.
-    if not adj.has_canonical_format or (adj.data == 0).any():
-        adj = adj.copy()
-        adj.sum_duplicates()
-        adj.eliminate_zeros()
-    return adj
 
 
 def _symmetric_adjacency(conn: Any) -> csr_matrix:
