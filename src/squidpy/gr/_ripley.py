@@ -134,7 +134,6 @@ def ripley(
     mode = normalize_choice(mode, ("F", "G", "L"), name="mode")
 
     # prepare support
-    N = coordinates.shape[0]
     hull = ConvexHull(coordinates)
     area = hull.volume
     if max_dist is None:
@@ -163,7 +162,7 @@ def ripley(
             distances, _ = tree_c.kneighbors(coordinates[cluster_idx != i, :], n_neighbors=n_neigh)
             bins, obs_stats = _f_g_function(distances.squeeze(), support)
         else:
-            bins, obs_stats = _l_function(coord_c, support, N, area, metric)
+            bins, obs_stats = _l_function(coord_c, support, area, metric)
         obs_arr[i] = obs_stats
 
     sims = np.empty((n_simulations, len(bins)))
@@ -180,7 +179,7 @@ def ripley(
             distances_i, _ = tree_i.kneighbors(coordinates, n_neighbors=1)
             _, stats_i = _f_g_function(distances_i.squeeze(), support)
         else:
-            _, stats_i = _l_function(random_i, support, N, area, metric)
+            _, stats_i = _l_function(random_i, support, area, metric)
 
         for j in range(obs_arr.shape[0]):
             pvalues[j] += stats_i >= obs_arr[j]
@@ -216,7 +215,7 @@ def _f_g_function(distances: NDArrayA, support: NDArrayA) -> tuple[NDArrayA, NDA
     return bins, np.concatenate((np.zeros((1,), dtype=float), fracs))
 
 
-def _l_function(points: NDArrayA, support: NDArrayA, n: int, area: float, metric: str) -> tuple[NDArrayA, NDArrayA]:
+def _l_function(points: NDArrayA, support: NDArrayA, area: float, metric: str) -> tuple[NDArrayA, NDArrayA]:
     if metric not in KDTree.valid_metrics:
         raise ValueError(f"Unsupported metric '{metric}'. Ripley's L supports {KDTree.valid_metrics}")
     # Ripley's K(d) is the number of ordered point pairs within distance d. `two_point_correlation`
@@ -228,8 +227,10 @@ def _l_function(points: NDArrayA, support: NDArrayA, n: int, area: float, metric
     # `dualtree=True` has been observed to be roughly 2x faster than the single-tree default.
     num_points = points.shape[0]
     n_ordered_pairs_less_than_d = tree.two_point_correlation(points, support, dualtree=True) - num_points
-    intensity = n / area
-    k_estimate = (n_ordered_pairs_less_than_d / n) / intensity
+    # the intensity is that of the point pattern itself (one cluster or one simulation),
+    # so that K(d) = pi * d^2 under complete spatial randomness, whatever its number of points
+    intensity = num_points / area
+    k_estimate = (n_ordered_pairs_less_than_d / num_points) / intensity
     l_estimate = np.sqrt(k_estimate / np.pi)
     return support, l_estimate
 

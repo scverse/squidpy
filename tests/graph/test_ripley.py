@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
 
@@ -118,3 +119,30 @@ def test_ripley_rng(adata_ripley: AnnData, mode: str):
     # regression: simulations must not all be identical to each other
     # (previously every simulation reused the same seed and produced the same point pattern)
     assert not np.allclose(sims1, sims1[:, [0]])
+
+
+def test_ripley_L_csr_is_identity():
+    """Under complete spatial randomness L(d) ~ d for every cluster and for the simulations, whatever their size."""
+    rng = np.random.default_rng(0)
+    n = 2000
+    adata = AnnData(np.zeros((n, 1)), obsm={"spatial": rng.uniform(0, 1000, size=(n, 2))})
+    adata.obs[CLUSTER_KEY] = pd.Categorical(rng.choice(["a", "b"], size=n, p=[0.8, 0.2]))
+
+    res = ripley(
+        adata,
+        cluster_key=CLUSTER_KEY,
+        mode="L",
+        n_simulations=10,
+        n_observations=500,
+        max_dist=100,
+        n_steps=5,
+        copy=True,
+        rng=0,
+    )
+    bins = res["bins"]
+    obs = res["L_stat"].pivot(index="bins", columns=CLUSTER_KEY, values="stats").to_numpy()
+    sims = res["sims_stat"].pivot(index="bins", columns="simulations", values="stats").to_numpy()
+
+    # no edge correction, so L(d) is slightly below d near the border of the region
+    np.testing.assert_allclose(obs[1:] / bins[1:, None], 1, atol=0.1)
+    np.testing.assert_allclose(sims[1:].mean(axis=1) / bins[1:], 1, atol=0.1)
