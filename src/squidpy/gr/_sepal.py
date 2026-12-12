@@ -8,7 +8,7 @@ import pandas as pd
 from anndata import AnnData
 from numba import njit
 from scanpy import logging as logg
-from scipy.sparse import csc_matrix, csr_matrix, issparse, isspmatrix_csr, spmatrix
+from scipy.sparse import csc_matrix, csr_matrix, issparse, spmatrix
 from sklearn.metrics import pairwise_distances
 from spatialdata import SpatialData
 
@@ -18,6 +18,7 @@ from squidpy._docs import d, inject_docs
 from squidpy._utils import NDArrayA, deprecated_params, get_n_numba_threads, thread_map
 from squidpy._validators import assert_non_empty_sequence
 from squidpy.gr._utils import (
+    _as_canonical_csr,
     _assert_connectivity_key,
     _assert_spatial_basis,
     _extract_expression,
@@ -129,9 +130,8 @@ def sepal(
     n_jobs = get_n_numba_threads(n_jobs)
 
     g = adata.obsp[connectivity_key]
-    if not isspmatrix_csr(g):
-        g = csr_matrix(g)
-    g.eliminate_zeros()
+    # sepal has always accepted a dense graph, which `_as_canonical_csr` alone would refuse
+    g = _as_canonical_csr(g if issparse(g) else csr_matrix(g), key=connectivity_key)
 
     max_n = np.diff(g.indptr).max()
     if max_n != max_neighs:
