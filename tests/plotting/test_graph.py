@@ -228,6 +228,14 @@ def dotplot_adata(adata: AnnData) -> AnnData:
     return adata
 
 
+def test_co_occurrence_unused_category(adata: AnnData):
+    cats = adata.obs[C_KEY].cat.categories
+    adata.obs[C_KEY] = adata.obs[C_KEY].cat.add_categories("unused").cat.reorder_categories(["unused", *cats])
+    gr.co_occurrence(adata, cluster_key=C_KEY)
+    pl.co_occurrence(adata, cluster_key=C_KEY, clusters=[cats[-1]])
+    plt.close("all")
+
+
 def test_dotplot_dpi_reaches_the_saved_file(dotplot_adata: AnnData, tmp_path):
     """``Figure.set_dpi`` alone does not survive ``savefig``; the value has to be passed through."""
     sizes = {}

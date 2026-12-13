@@ -62,6 +62,8 @@ class LeidenClusterer(ClusterMixin, BaseEstimator):
         # no dimensionality reduction, matching the original implementation
         # pynndescent>=0.7 hands scanpy's ``settings.n_jobs`` (default 4) to ``numba.set_num_threads``,
         # which raises on machines with fewer numba threads (e.g. 2-3 core laptops, CI runners).
+        # scanpy#4548 fixes this upstream. Remove this cap and its test in test_niche.py once squidpy requires
+        # the first scanpy release after 1.13.0.
         n_jobs = sc.settings.n_jobs
         if n_jobs > numba.config.NUMBA_NUM_THREADS:
             sc.settings.n_jobs = numba.config.NUMBA_NUM_THREADS
