@@ -199,6 +199,7 @@ def test_corner_mask_lights_only_its_corner(i, rows, cols) -> None:
 
 
 def test_weka_mask_does_not_depend_on_thread_count(sdata_hne) -> None:
+    # rng is fixed on purpose: the default None draws a new seed per call, so masks are only comparable with a seed.
     def run():
         return sq.experimental.im.detect_tissue(
             sdata_hne, image_key="hne", method="weka", method_params={"rng": 0}, inplace=False
