@@ -11,6 +11,7 @@ from pandas.testing import assert_frame_equal
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
+from squidpy.gr._moran_moments import graph_coefficients, randomisation_var_skew
 from squidpy.gr._ppatterns import _find_min_max, _occur_count
 
 MORAN_K = "moranI"
@@ -37,8 +38,9 @@ def test_spatial_autocorr_seq_par(dummy_adata: AnnData, mode: str):
     assert UNS_KEY in dummy_adata.uns.keys()
     assert "pval_sim_fdr_bh" in df
     assert "pval_norm_fdr_bh" in dummy_adata.uns[UNS_KEY]
-    assert dummy_adata.uns[UNS_KEY].columns.shape == (4,)
-    assert df.columns.shape == (9,)
+    n_rand = 4 if mode == "moran" else 0  # var_rand, skew_rand, pval_pearson3 and its correction
+    assert dummy_adata.uns[UNS_KEY].columns.shape == (4 + n_rand,)
+    assert df.columns.shape == (9 + n_rand,)
     # test pval_norm same
     # will need to increase the tolerance because numba parallel computations might not be exactly the same
     # these pval_norms don't use the seed anyway so the difference is not due to the seed
@@ -85,8 +87,9 @@ def test_spatial_autocorr_reproducibility(dummy_adata: AnnData, n_jobs: int, mod
     # these pval_norms don't use the seed anyway so the difference is not due to the seed
     np.testing.assert_allclose(df_1["pval_norm"].values, df_2["pval_norm"].values, atol=1e-12)
     np.testing.assert_allclose(df_1["var_norm"].values, df_2["var_norm"].values, atol=1e-12)
-    assert dummy_adata.uns[UNS_KEY].columns.shape == (4,)
-    assert df_2.columns.shape == (9,)
+    n_rand = 4 if mode == "moran" else 0
+    assert dummy_adata.uns[UNS_KEY].columns.shape == (4 + n_rand,)
+    assert df_2.columns.shape == (9 + n_rand,)
     # test highly variable
     assert dummy_adata.uns[UNS_KEY].shape != df_1.shape
     # assert idx are sorted and contain same elements
@@ -168,6 +171,63 @@ def test_spatial_autocorr_attr(dummy_adata: AnnData, attr: Literal["X", "obs", "
     df = dummy_adata.uns[MORAN_K]
     np.testing.assert_array_equal(np.isfinite(df), True)
     np.testing.assert_array_equal(sorted(df.index), sorted(index))
+
+
+def test_randomisation_moments_match_enumeration() -> None:
+    """Exact mean, variance and skewness of Moran's I equal those over all permutations of 7 observations."""
+    import itertools
+
+    import scipy.sparse as sp
+
+    rng = np.random.default_rng(0)
+    n = 7
+    w = sp.random(n, n, density=0.5, random_state=1, format="csr")
+    w.setdiag(0)
+    w.eliminate_zeros()
+    w = sp.csr_matrix(sp.diags(1 / np.asarray(w.sum(1)).ravel()) @ w)
+    z = np.column_stack([rng.normal(size=n), [0, 0, 0, 0, 0, 3.0, 1.0], rng.poisson(0.7, n).astype(float)])
+    zc = z - z.mean(0)
+    scores = np.array(
+        [
+            n / w.sum() * (zc[list(p)] * (w @ zc[list(p)])).sum(0) / (zc * zc).sum(0)
+            for p in itertools.permutations(range(n))
+        ]
+    )
+    var, skew = randomisation_var_skew(z, graph_coefficients(w), w.sum())
+    np.testing.assert_allclose(scores.mean(0), -1 / (n - 1))
+    np.testing.assert_allclose(var, scores.var(0))
+    centred = scores - scores.mean(0)
+    np.testing.assert_allclose(skew, (centred**3).mean(0) / scores.var(0) ** 1.5)
+
+
+def test_spatial_autocorr_pearson3(dummy_adata: AnnData) -> None:
+    """The Pearson III p-value is NaN only for features with fewer than 10 nonzero values."""
+    dummy_adata.X[:195, 0] = 0  # 5 nonzero values
+    df = spatial_autocorr(dummy_adata, mode="moran", copy=True)
+    assert np.isnan(df.loc["0", "pval_pearson3"])
+    rest = df.drop(index="0")
+    assert rest["pval_pearson3"].between(0, 1).all()
+    assert (rest["var_rand"] > 0).all()
+
+
+@pytest.mark.parametrize("residualize", ["log_total_counts", "nb_pearson"])
+def test_spatial_autocorr_residualize_removes_depth(dummy_adata: AnnData, residualize: str) -> None:
+    """A gene that only follows a spatially smooth library size is spatial before depth removal and not after."""
+    rng = np.random.default_rng(0)
+    xy = dummy_adata.obsm[Key.obsm.spatial]
+    lib = np.round(200 + 2 * xy[:, 0]).astype(float)  # library size grows along x
+    counts = rng.poisson(np.outer(lib, np.full(dummy_adata.n_vars, 1 / dummy_adata.n_vars)) * 20).astype(float)
+    dummy_adata.layers["counts"] = counts
+    dummy_adata.X = np.log1p(counts / counts.sum(1, keepdims=True) * 1e4)
+    plain = spatial_autocorr(dummy_adata, mode="moran", copy=True, layer="counts")
+    adjusted = spatial_autocorr(dummy_adata, mode="moran", copy=True, residualize=residualize, counts_layer="counts")
+    assert plain["I"].median() > 0.3
+    assert abs(adjusted["I"].median()) < 0.05
+
+
+def test_spatial_autocorr_residualize_needs_counts(dummy_adata: AnnData) -> None:
+    with pytest.raises(ValueError, match="counts_layer"):
+        spatial_autocorr(dummy_adata, mode="moran", residualize="nb_pearson")
 
 
 def test_co_occurrence(adata: AnnData):
