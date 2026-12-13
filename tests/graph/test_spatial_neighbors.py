@@ -550,3 +550,20 @@ class TestSpatialNeighbors:
         # Eigenvalues should be in range [-1, 1]
         np.testing.assert_array_less(w, 1.0, err_msg="Eigenvalues should be <= 1")
         np.testing.assert_array_less(-1.0, w, err_msg="Eigenvalues should be >= -1")
+
+
+def test_spatial_neighbors_radius_gaussian_weights():
+    adata = AnnData(np.zeros((4, 1)))
+    adata.obsm["spatial"] = np.array([[0, 0], [0, 0], [2, 0], [5, 0]])
+    weighted = spatial_neighbors_radius(adata, radius=3, gaussian_sigma=2, copy=True)
+    binary = spatial_neighbors_radius(adata, radius=3, copy=True)
+
+    np.testing.assert_allclose(weighted.connectivities.toarray()[0], [0, 1, np.exp(-0.5), 0])
+    np.testing.assert_array_equal(weighted.distances.toarray(), binary.distances.toarray())
+    np.testing.assert_array_equal(weighted.connectivities.toarray() > 0, binary.connectivities.toarray() > 0)
+
+
+@pytest.mark.parametrize("sigma", [0.0, -1.0, np.inf, np.nan])
+def test_radius_builder_rejects_invalid_gaussian_sigma(sigma):
+    with pytest.raises(ValueError, match="gaussian_sigma"):
+        RadiusBuilder(radius=3, gaussian_sigma=sigma)
