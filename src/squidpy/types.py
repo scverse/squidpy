@@ -81,8 +81,7 @@ class WekaParams(TypedDict, total=False):
     """Fraction of samples drawn to train each tree."""
 
     rng: Annotated[SeedLike | RNGLike | None, Default(0)]
-    """Source of randomness. The default ``0`` gives the same mask on every run and machine for the same
-    package versions; ``None`` draws from OS entropy, so masks differ slightly between runs."""
+    """Source of randomness. A fixed seed gives the same mask on the same install; ``None`` draws from OS entropy."""
 
     refine_with_classifier: Annotated[bool, Default(True)]
     """Run the second-stage background refinement."""

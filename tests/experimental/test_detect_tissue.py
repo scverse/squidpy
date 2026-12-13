@@ -3,8 +3,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import spatialdata_plot as sdp
+from sklearn.linear_model import LogisticRegression
 
 import squidpy as sq
+from squidpy._utils import numba_threads
 from squidpy.types import FelzenszwalbParams, WekaParams
 from tests.conftest import PlotTester, PlotTesterMeta
 
@@ -196,32 +198,20 @@ def test_corner_mask_lights_only_its_corner(i, rows, cols) -> None:
     assert mask.sum() == 4
 
 
-@pytest.fixture(scope="module")
-def sdata_hne_fullres_single_scale():
-    """The Visium H&E image at full resolution as one scale, so weka works on a 5 Mpx downscale (#1342)."""
-    from spatialdata import SpatialData
-    from spatialdata.models import Image2DModel
-
-    img = sq.datasets.visium_hne_sdata().images["hne"]["scale0"]["image"]
-    return SpatialData(images={"img": Image2DModel.parse(img.values, dims=("c", "y", "x"))})
-
-
-def test_weka_mask_does_not_depend_on_thread_count(sdata_hne_fullres_single_scale) -> None:
-    from threadpoolctl import threadpool_limits
-
-    def run():
-        return sq.experimental.im.detect_tissue(
-            sdata_hne_fullres_single_scale, image_key="img", method="weka", method_params={"rng": 0}, inplace=False
-        )
-
-    default_threads = run()
-    with threadpool_limits(1):
-        one_thread = run()
-    np.testing.assert_array_equal(default_threads, one_thread)
-
-
-def test_weka_default_is_reproducible(sdata_hne) -> None:
+def test_weka_mask_does_not_depend_on_thread_count(sdata_hne) -> None:
     def run():
         return sq.experimental.im.detect_tissue(sdata_hne, image_key="hne", method="weka", inplace=False)
 
-    np.testing.assert_array_equal(run(), run())
+    with numba_threads(1):
+        one_thread = run()
+    np.testing.assert_array_equal(run(), one_thread)
+
+
+def test_fit_logreg_matches_sklearn() -> None:
+    from squidpy.experimental.im._detect_tissue import _fit_logreg
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(10_000, 5))
+    y = (X @ rng.normal(size=5) + rng.normal(size=10_000) > 0).astype(float)
+    ref = LogisticRegression(tol=1e-10, max_iter=10_000).fit(X, y)
+    np.testing.assert_allclose(_fit_logreg(X, y), np.append(ref.coef_[0], ref.intercept_), atol=1e-6)
