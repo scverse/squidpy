@@ -309,10 +309,10 @@ def qc_image(
     save_tile_grid_to_shapes(
         sdata, tg=tg, shapes_key=shapes_key, copy_transforms_from_key=image_key, to_scale0=to_scale0
     )
-    # Tile centres in scale0 pixels, x first like the rest of squidpy
+    # Tile centres in full-resolution pixels; obsm["spatial"] is (x, y) like squidpy's readers and gr.spatial_neighbors
     centroids = sdata.shapes[shapes_key].geometry.centroid
-    adata.obs["centroid_x"] = centroids.x.to_numpy()
     adata.obs["centroid_y"] = centroids.y.to_numpy()
+    adata.obs["centroid_x"] = centroids.x.to_numpy()
     adata.obsm["spatial"] = adata.obs[["centroid_x", "centroid_y"]].to_numpy()
 
     # Set spatialdata linkage on adata BEFORE TableModel.parse
