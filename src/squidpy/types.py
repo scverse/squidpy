@@ -80,8 +80,8 @@ class WekaParams(TypedDict, total=False):
     rf_max_samples: Annotated[float, Default(0.05)]
     """Fraction of samples drawn to train each tree."""
 
-    rng: Annotated[SeedLike | RNGLike | None, Default(0)]
-    """Source of randomness. A fixed seed gives the same mask on the same install; ``None`` draws from OS entropy."""
+    rng: Annotated[SeedLike | RNGLike | None, Default(None)]
+    """Source of randomness; ``None`` draws from OS entropy."""
 
     refine_with_classifier: Annotated[bool, Default(True)]
     """Run the second-stage background refinement."""
