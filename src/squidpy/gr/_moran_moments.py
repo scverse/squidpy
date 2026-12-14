@@ -293,24 +293,38 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
         for t in range(c0, c1):
             zeros[lib_idx[cind[t]]] += 1
         q = 0.0
-        for u in range(n_u):
-            acc = 0.0
-            for e in range(eptr[u], eptr[u + 1]):
-                acc += edat[e] * beta[eind[e]]
-            q += beta[u] * acc
-        for t in range(c0, c1):
-            i = cind[t]
-            b, dl = beta[lib_idx[i]], delta[i]
-            dk = 1.0
-            for k in range(6):
-                dk *= b + dl
-                sums[k] += dk
-            acc = 0.0
-            for e in range(wptr[i], wptr[i + 1]):
-                acc += wdat[e] * (beta[wlib[e]] + delta[wind[e]])
-            for e in range(tptr[i], tptr[i + 1]):
-                acc += tdat[e] * beta[tlib[e]]
-            q += dl * acc
+        if c1 - c0 == n:  # no zeros: the split would cancel (beta ~ -mean, delta ~ value), so sum z directly
+            for t in range(c0, c1):
+                i = cind[t]
+                delta[i] += beta[lib_idx[i]]
+                dk = 1.0
+                for k in range(6):
+                    dk *= delta[i]
+                    sums[k] += dk
+            for i in range(n):
+                acc = 0.0
+                for e in range(wptr[i], wptr[i + 1]):
+                    acc += wdat[e] * delta[wind[e]]
+                q += delta[i] * acc
+        else:
+            for u in range(n_u):
+                acc = 0.0
+                for e in range(eptr[u], eptr[u + 1]):
+                    acc += edat[e] * beta[eind[e]]
+                q += beta[u] * acc
+            for t in range(c0, c1):
+                i = cind[t]
+                b, dl = beta[lib_idx[i]], delta[i]
+                dk = 1.0
+                for k in range(6):
+                    dk *= b + dl
+                    sums[k] += dk
+                acc = 0.0
+                for e in range(wptr[i], wptr[i + 1]):
+                    acc += wdat[e] * (beta[wlib[e]] + delta[wind[e]])
+                for e in range(tptr[i], tptr[i + 1]):
+                    acc += tdat[e] * beta[tlib[e]]
+                q += dl * acc
         for t in range(c0, c1):
             delta[cind[t]] = 0.0
         out[f, 0] = q
@@ -460,5 +474,6 @@ def join_count_sf(joins: NDArrayA, mean: NDArrayA, chains: NDArrayA, tri: NDArra
         pmf[j] = sum(s * rates[s - 1] * pmf[j - s] for s in (1, 2, 3) if j >= s) / j
     k = np.clip(np.asarray(joins, dtype=np.int64), 0, kmax - 1)
     tail = np.cumsum(pmf[::-1], axis=0)[::-1]  # summed upward: no 1 - cumsum cancellation for tiny tails
-    beyond = np.maximum(1 - pmf.sum(0), 0)  # mass at kmax and above
+    beyond = 1 - pmf.sum(0)  # mass at kmax and above; below ~kmax * eps it is rounding, not mass
+    beyond = np.where(beyond > 1e-13, beyond, 0.0)
     return np.clip(tail[k, np.arange(np.size(mean))] + beyond, 0.0, 1.0)
