@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from functools import cache
 from math import factorial, prod
 
+import numba
 import numpy as np
 from numba import njit
 from scipy import sparse, stats
@@ -23,11 +24,13 @@ from scipy import sparse, stats
 from squidpy._utils import NDArrayA
 
 __all__ = [
+    "depth_join_moments",
+    "feature_sums",
     "graph_coefficients",
     "join_count_sf",
     "join_moments",
+    "moments_from_power_sums",
     "pearson3_pval",
-    "presence_probs",
     "randomisation_moments",
     "triangles",
 ]
@@ -109,37 +112,32 @@ def graph_coefficients(w: sparse.spmatrix | NDArrayA) -> Coefficients:
     return coef
 
 
-def _power_sums(x: sparse.spmatrix | NDArrayA) -> tuple[dict[int, NDArrayA], NDArrayA]:
-    """Power sums 1..6 of each centred column of ``x`` (observations x features), scaled to ``sum z^2 = n``; O(nnz)."""
-    n = x.shape[0]
-    if sparse.issparse(x):
-        x = sparse.csc_matrix(x, dtype=np.float64)
-        mu = np.asarray(x.sum(0)).ravel() / n
-        dev = x.data - np.repeat(mu, np.diff(x.indptr))
-        n_zero = n - np.diff(x.indptr)
-        col = np.repeat(np.arange(x.shape[1]), np.diff(x.indptr))
-        p = {s: np.bincount(col, dev**s, minlength=x.shape[1]) + n_zero * (-mu) ** s for s in range(1, 7)}
-    else:
-        z = np.asarray(x, dtype=np.float64)
-        z = z - z.mean(0)
-        p = {s: (z**s).sum(0) for s in range(1, 7)}
-    with np.errstate(divide="ignore", invalid="ignore"):
-        scale = np.sqrt(p[2] / n)
-        return {s: v / scale**s for s, v in p.items()}, p[2]
+def _power_sums(x: NDArrayA) -> NDArrayA:
+    """Sums of (z - mean)^s, s = 1..6, of each column of a dense ``x`` (observations x features)."""
+    z = np.asarray(x, dtype=np.float64)
+    z = z - z.mean(0)
+    return np.stack([(z**s).sum(0) for s in range(1, 7)])
 
 
-def randomisation_moments(
-    x: sparse.spmatrix | NDArrayA, coef: Coefficients, s0: float
+def moments_from_power_sums(
+    sums: NDArrayA, n: int, coef: Coefficients, s0: float
 ) -> tuple[NDArrayA, NDArrayA, NDArrayA, NDArrayA]:
-    """Exact mean, variance and skewness of Moran's I under randomisation for each column of ``x``, plus the effective
-    number of observations ``(sum z^2)^2 / sum z^4`` (the nonzero count for 0/1 features)."""
-    p, _ = _power_sums(x)
-    m1, m2, m3 = (sum(c * prod(p[s] for s in lam) for lam, c in coef[k].items()) / s0**k for k in (1, 2, 3))
-    var = m2 - m1**2
+    """Exact mean, variance and skewness of Moran's I under randomisation from each feature's centred power sums
+    (rows s = 1..6), plus the effective number of observations ``(sum z^2)^2 / sum z^4`` (the nonzero count for 0/1
+    features)."""
     with np.errstate(divide="ignore", invalid="ignore"):
+        scale = np.sqrt(sums[1] / n)  # scaled to sum z^2 = n
+        p = {s: sums[s - 1] / scale**s for s in range(1, 7)}
+        m1, m2, m3 = (sum(c * prod(p[s] for s in lam) for lam, c in coef[k].items()) / s0**k for k in (1, 2, 3))
+        var = m2 - m1**2
         skew = (m3 - 3 * m1 * m2 + 2 * m1**3) / var**1.5
-        n_eff = x.shape[0] ** 2 / p[4]
+        n_eff = n**2 / p[4]
     return m1, var, skew, n_eff
+
+
+def randomisation_moments(x: NDArrayA, coef: Coefficients, s0: float) -> tuple[NDArrayA, NDArrayA, NDArrayA, NDArrayA]:
+    """:func:`moments_from_power_sums` for the columns of a dense ``x`` (observations x features)."""
+    return moments_from_power_sums(_power_sums(x), x.shape[0], coef, s0)
 
 
 def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, two_tailed: bool) -> NDArrayA:
@@ -192,34 +190,238 @@ def triangles(adj: sparse.csr_matrix) -> NDArrayA:
     return _triangles(adj.indptr, adj.indices)
 
 
-def presence_probs(lib: NDArrayA, m: NDArrayA, iters: int = 60) -> NDArrayA:
-    """Chance ``1 - exp(-c s_i)`` that observation i is nonzero, with ``c`` per feature so that they sum to ``m``."""
-    lib = np.asarray(lib, dtype=np.float64)[:, None]
-    lo, hi = np.full(m.shape, 1e-12), np.full(m.shape, 1e3 / lib.min())
-    for _ in range(iters):  # bisection on log c
-        mid = np.sqrt(lo * hi)
-        too_many = (1 - np.exp(-mid * lib)).sum(0) > m
-        hi, lo = np.where(too_many, mid, hi), np.where(too_many, lo, mid)
-    return 1 - np.exp(-np.sqrt(lo * hi) * lib)
+@njit(parallel=True, cache=True)
+def feature_sums(  # noqa: PLR0917  # pragma: no cover - numba: flat positional arguments only
+    wptr: NDArrayA,
+    wind: NDArrayA,
+    wdat: NDArrayA,
+    aptr: NDArrayA,
+    aind: NDArrayA,
+    cptr: NDArrayA,
+    cind: NDArrayA,
+    cval: NDArrayA,
+    dptr: NDArrayA,
+    dind: NDArrayA,
+    lib: NDArrayA,
+    lc: NDArrayA,
+    mode: int,
+    out: NDArrayA,
+) -> None:
+    """Per feature (CSC column of observations x features ``c``): ``out[f]`` = (z'Wz, sums of z^s for s = 1..6, nonzero
+    count, pairs in A among the nonzero observations, sum of their A-degrees), with z the centred values.
 
-
-def join_moments(
-    pi: NDArrayA, m: NDArrayA, adj: sparse.csr_matrix, tri: NDArrayA
-) -> tuple[NDArrayA, NDArrayA, NDArrayA]:
-    """Expected neighbouring pairs, chains of three (exactly two pairs) and triangles among ``m`` nonzero observations.
-
-    ``pi`` (observations x features) are the chances of being nonzero and sum to ``m``. Products are scaled by
-    finite-population factors, so uniform ``pi = m / n`` gives the exact counts for ``m`` observations placed at random.
+    ``mode`` 0: the column itself, summed over its nonzeros only, O(nnz * degree). 1: its residual on the centred log
+    library size ``lc``; 2: its NB Pearson residual (theta 100, clipped at sqrt(n)) from counts and library size ``lib``.
+    Residuals are dense, so modes 1 and 2 build them per feature in an O(n) buffer, O(n + nnz(W)). Nonzero observations
+    are those listed in the CSC pattern ``d`` (the values before residuals).
     """
-    n = adj.shape[0]
+    n = wptr.shape[0] - 1
+    s0 = 0.0
+    rows = np.zeros(n)  # row + column sums of W, for the centring of mode 0
+    for i in range(n):
+        for e in range(wptr[i], wptr[i + 1]):
+            s0 += wdat[e]
+            rows[i] += wdat[e]
+            rows[wind[e]] += wdat[e]
+    lsum, lcc = lib.sum(), (lc * lc).sum()
+    clip = np.sqrt(n)
+    n_feat = cptr.shape[0] - 1
+    chunk = max(1, -(-n_feat // (4 * numba.get_num_threads())))
+    for task in numba.prange(-(-n_feat // chunk)):
+        z = np.zeros(n)  # mode 0: values at nonzeros, else 0 (reset after each feature); modes 1, 2: the residual
+        mark = np.zeros(n, np.bool_)
+        for f in range(task * chunk, min(n_feat, (task + 1) * chunk)):
+            _one_feature(
+                f,
+                n,
+                s0,
+                rows,
+                lsum,
+                lcc,
+                clip,
+                wptr,
+                wind,
+                wdat,
+                aptr,
+                aind,
+                cptr,
+                cind,
+                cval,
+                dptr,
+                dind,
+                lib,
+                lc,
+                mode,
+                z,
+                mark,
+                out,
+            )
+
+
+@njit(cache=True)
+def _one_feature(  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover - numba
+    f,
+    n,
+    s0,
+    rows,
+    lsum,
+    lcc,
+    clip,
+    wptr,
+    wind,
+    wdat,
+    aptr,
+    aind,
+    cptr,
+    cind,
+    cval,
+    dptr,
+    dind,
+    lib,
+    lc,
+    mode,
+    z,
+    mark,
+    out,
+):  # numba: flat positional arguments; z and mark are the calling thread's buffers
+    lo, hi = cptr[f], cptr[f + 1]
+    tot = 0.0
+    for t in range(lo, hi):
+        tot += cval[t]
+    sums = np.zeros(6)
+    q = 0.0
+    if mode == 0:
+        mu = tot / n
+        lin = 0.0
+        for t in range(lo, hi):
+            z[cind[t]] = cval[t]
+        for t in range(lo, hi):
+            i, v = cind[t], cval[t]
+            acc = 0.0
+            for e in range(wptr[i], wptr[i + 1]):
+                acc += wdat[e] * z[wind[e]]
+            q += v * acc
+            lin += v * rows[i]
+            d, dk = v - mu, 1.0
+            for k in range(6):
+                dk *= d
+                sums[k] += dk
+        q += -mu * lin + mu * mu * s0
+        dk = 1.0
+        for k in range(6):
+            dk *= -mu
+            sums[k] += (n - (hi - lo)) * dk
+        for t in range(lo, hi):
+            z[cind[t]] = 0.0
+    else:
+        if mode == 1:
+            mu, beta = tot / n, 0.0
+            for t in range(lo, hi):
+                beta += cval[t] * lc[cind[t]]
+            beta /= lcc
+            for i in range(n):
+                z[i] = -mu - beta * lc[i]
+            for t in range(lo, hi):
+                z[cind[t]] += cval[t]
+        elif tot == 0:  # no counts: residual 0, so the feature is constant
+            z[:] = 0.0
+        else:
+            rate = tot / lsum
+            for i in range(n):
+                m = lib[i] * rate
+                z[i] = max(-m / np.sqrt(m + m * m / 100.0), -clip)
+            for t in range(lo, hi):
+                i = cind[t]
+                m = lib[i] * rate
+                z[i] = min(max((cval[t] - m) / np.sqrt(m + m * m / 100.0), -clip), clip)
+        mean = 0.0
+        for i in range(n):
+            mean += z[i]
+        mean /= n
+        for i in range(n):
+            z[i] -= mean
+            dk = 1.0
+            for k in range(6):
+                dk *= z[i]
+                sums[k] += dk
+        for i in range(n):
+            acc = 0.0
+            for e in range(wptr[i], wptr[i + 1]):
+                acc += wdat[e] * z[wind[e]]
+            q += z[i] * acc
+    joins = degsum = 0.0
+    for t in range(dptr[f], dptr[f + 1]):
+        mark[dind[t]] = True
+    for t in range(dptr[f], dptr[f + 1]):
+        i = dind[t]
+        degsum += aptr[i + 1] - aptr[i]
+        for e in range(aptr[i], aptr[i + 1]):
+            joins += mark[aind[e]]
+    for t in range(dptr[f], dptr[f + 1]):
+        mark[dind[t]] = False
+    out[f, 0] = q
+    out[f, 1:7] = sums
+    out[f, 7] = dptr[f + 1] - dptr[f]
+    out[f, 8] = joins / 2
+    out[f, 9] = degsum
+
+
+@njit(parallel=True, cache=True)
+def depth_join_moments(  # noqa: PLR0917  # pragma: no cover - numba: flat positional arguments only
+    aptr: NDArrayA, aind: NDArrayA, tri: NDArrayA, lib_idx: NDArrayA, ulib: NDArrayA, uw: NDArrayA, m: NDArrayA
+) -> NDArrayA:
+    """Sums of pi_i pi_j over pairs, pi_i ((A pi)_i^2 - (A pi^2)_i) / 2 and pi_i pi_j pi_k over triangles, with
+    ``pi_i = 1 - exp(-c lib_i)`` the chance that observation i is nonzero and ``c`` per feature so that they sum to
+    ``m``. Where ``m > n / 2`` pi is the chance of being zero instead (the minority class). Library sizes enter through
+    their unique values ``ulib`` (counts ``uw``, ``lib = ulib[lib_idx]``), so ``c`` costs O(#unique) per feature.
+    """
+    n = lib_idx.shape[0]
+    out = np.zeros((m.shape[0], 3))
+    total = (ulib * uw).sum()
+    for f in numba.prange(m.shape[0]):
+        c = m[f] / total  # 1 - exp(-x) <= x: starts at or below the root of the concave f(c) = m, so Newton rises to it
+        for _ in range(200):
+            val = der = 0.0
+            for u in range(ulib.shape[0]):
+                e = np.exp(-c * ulib[u])
+                val += uw[u] * (1.0 - e)
+                der += uw[u] * ulib[u] * e
+            step = (m[f] - val) / der
+            c += step
+            if step <= 1e-15 * c:
+                break
+        pu = 1.0 - np.exp(-c * ulib)
+        if m[f] > n / 2:
+            pu = 1.0 - pu
+        pi = np.empty(n)
+        for i in range(n):
+            pi[i] = pu[lib_idx[i]]
+        pairs = centred = 0.0
+        for i in range(n):
+            s1 = s2 = 0.0
+            for e in range(aptr[i], aptr[i + 1]):
+                p = pi[aind[e]]
+                s1 += p
+                s2 += p * p
+            pairs += pi[i] * s1
+            centred += pi[i] * (s1 * s1 - s2)
+        t3 = 0.0
+        for t in range(tri.shape[0]):
+            t3 += pi[tri[t, 0]] * pi[tri[t, 1]] * pi[tri[t, 2]]
+        out[f, 0], out[f, 1], out[f, 2] = pairs / 2, centred / 2, t3
+    return out
+
+
+def join_moments(sums: NDArrayA, m: NDArrayA, n: int) -> tuple[NDArrayA, NDArrayA, NDArrayA]:
+    """Expected neighbouring pairs, chains of three (exactly two pairs) and triangles among ``m`` (minority class)
+    observations, from the sums of :func:`depth_join_moments` (or their uniform closed form). Finite-population
+    factors make uniform ``pi = m / n`` exact for ``m`` observations placed at random."""
     m = np.asarray(m, dtype=np.float64)
     with np.errstate(divide="ignore", invalid="ignore"):
         f2 = np.where(m > 1, (m - 1) / m * n / (n - 1), 0)
         f3 = np.where(m > 2, (m - 1) * (m - 2) / m**2 * n * n / ((n - 1) * (n - 2)), 0)
-    a_pi = adj @ pi
-    tri3 = (pi[tri[:, 0]] * pi[tri[:, 1]] * pi[tri[:, 2]]).sum(0) if len(tri) else np.zeros(pi.shape[1])
-    centred = (pi * (a_pi**2 - adj @ pi**2)).sum(0) / 2  # 3-sets with two or three pairs, counted at their centre
-    return (pi * a_pi).sum(0) / 2 * f2, (centred - 3 * tri3) * f3, tri3 * f3
+    pairs, centred, tri3 = sums.T
+    return pairs * f2, (centred - 3 * tri3) * f3, tri3 * f3
 
 
 def join_count_sf(joins: NDArrayA, mean: NDArrayA, chains: NDArrayA, tri: NDArrayA, kmax: int = 128) -> NDArrayA:
