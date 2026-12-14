@@ -13,6 +13,7 @@ from spatialdata import SpatialData
 from spatialdata.models import Labels2DModel
 
 import squidpy as sq
+from squidpy.experimental.tl._seam import resolve_seam_scale, seam_params
 from tests.conftest import DPI, PlotTester, PlotTesterMeta
 
 
@@ -47,17 +48,19 @@ class TestAssignStitchGroups:
             assert col in adata.obs.columns
 
     def test_confidence_convention(self, sdata_tile_boundary):
-        # NaN = not evaluated (non-outlier), 1.0 = solo outlier, composite = stitched.
+        # NaN = not evaluated (non-candidate), 1.0 = solo candidate, composite = stitched.
+        # The candidate gate defaults to `is_seam_cut` when present, else `is_outlier`.
         sdata, _ = sdata_tile_boundary
         obs = _run_qc_and_stitch(sdata, min_confidence=0.5).obs
+        gate = "is_seam_cut" if "is_seam_cut" in obs.columns else "is_outlier"
 
-        non_outliers = ~obs["is_outlier"].astype(bool)
-        assert non_outliers.sum() > 0
-        assert obs.loc[non_outliers, "stitch_confidence"].isna().all()
-        assert (obs.loc[non_outliers, "stitch_group_id"] == obs.loc[non_outliers, "label_id"]).all()
-        assert (obs.loc[non_outliers, "n_pieces"] == 1).all()
+        non_cands = ~obs[gate].astype(bool)
+        assert non_cands.sum() > 0
+        assert obs.loc[non_cands, "stitch_confidence"].isna().all()
+        assert (obs.loc[non_cands, "stitch_group_id"] == obs.loc[non_cands, "label_id"]).all()
+        assert (obs.loc[non_cands, "n_pieces"] == 1).all()
 
-        solo = obs["is_outlier"].astype(bool) & ~obs["is_stitched"].astype(bool)
+        solo = obs[gate].astype(bool) & ~obs["is_stitched"].astype(bool)
         if solo.sum() > 0:
             assert (obs.loc[solo, "stitch_confidence"] == 1.0).all()
 
@@ -110,23 +113,28 @@ class TestAssignStitchGroups:
 
     def test_uns_records_params_and_features(self, sdata_tile_boundary):
         sdata, _ = sdata_tile_boundary
-        meta = _run_qc_and_stitch(sdata, min_confidence=0.7, max_gap=4.0).uns["tiling_stitch"]
+        meta = _run_qc_and_stitch(sdata, min_confidence=0.7, k_neighbors=3).uns["tiling_stitch"]
         assert meta["params"]["min_confidence"] == 0.7
-        assert meta["params"]["max_gap"] == 4.0
-        assert meta["params"]["close_radius"] == 3
+        assert meta["params"]["k_neighbors"] == 3
+        assert meta["params"]["close_radius_min"] == 2
+        assert meta["params"]["candidates"] == "auto"
+        # diagnostics live outside `params`, which holds only assign_stitch_groups kwargs
+        assert meta["candidate_gate"] == "is_seam_cut"
+        assert meta["seam_diameter"] > 0
+        assert "candidate_gate" not in meta["params"] and "seam_diameter" not in meta["params"]
         assert "model_coefficients" not in meta and "model_intercept" not in meta
         assert set(meta["score_features"]) == {
             "iou",
             "endpoint_match",
             "merge_compactness",
             "merge_solidity",
-            "gap_proximity",
         }
 
     def test_knobs_reach_the_algorithm(self, sdata_tile_boundary):
         sdata, _ = sdata_tile_boundary
         assert _run_qc_and_stitch(sdata).obs["is_stitched"].any()
-        assert not _run_qc_and_stitch(sdata, min_edge_length=1e9).obs["is_stitched"].any()
+        # a rasterised union is never perfectly compact, so no pair reaches a score of 1
+        assert not _run_qc_and_stitch(sdata, min_confidence=1.0).obs["is_stitched"].any()
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
@@ -134,9 +142,20 @@ class TestAssignStitchGroups:
             ({"labels_key": "labels"}, "QC table"),
             ({"labels_key": "bogus"}, "not found in sdata.labels"),
             ({"labels_key": "labels", "min_confidence": 1.5}, "min_confidence"),
-            ({"labels_key": "labels", "min_edge_coverage": 1.5}, "min_edge_coverage"),
+            ({"labels_key": "labels", "candidate_min_iou": 1.5}, "candidate_min_iou"),
+            ({"labels_key": "labels", "k_neighbors": 0}, "k_neighbors"),
+            ({"labels_key": "labels", "close_radius_min": -1}, "close_radius_min"),
+            ({"labels_key": "labels", "candidates": "bogus"}, "candidates"),
         ],
-        ids=["missing_qc_table", "missing_labels_key", "invalid_min_confidence", "invalid_min_edge_coverage"],
+        ids=[
+            "missing_qc_table",
+            "missing_labels_key",
+            "invalid_min_confidence",
+            "invalid_candidate_min_iou",
+            "invalid_k_neighbors",
+            "invalid_close_radius_min",
+            "invalid_candidates",
+        ],
     )
     def test_invalid_input_raises(self, sdata_tile_boundary, kwargs, match):
         sdata, _ = sdata_tile_boundary
@@ -150,7 +169,7 @@ class TestAssignStitchGroups:
         qc = {"labels_key": "labels", "tile_size": 200, "table_key_added": table_key}
         sq.experimental.tl.calculate_tiling_qc(sdata, nmads_cut=1.0, nmads_smoothed=1.5, **qc)
         sq.experimental.tl.assign_stitch_groups(
-            sdata, labels_key="labels", qc_table_key=table_key, min_confidence=0.5, distance_tol=1.0
+            sdata, labels_key="labels", qc_table_key=table_key, min_confidence=0.5, k_neighbors=3
         )
         table = table_key or "labels_qc"
         before = dict(sdata.tables[table].uns["tiling_stitch"]["params"])
@@ -163,10 +182,10 @@ class TestAssignStitchGroups:
         sdata, _ = sdata_tile_boundary
         _run_qc_and_stitch(sdata)
         params = sdata.tables["labels_qc"].uns["tiling_stitch"]["params"]
-        params["stitch_params"] = {"close_radius": 5}
-        del params["close_radius"]
+        params["stitch_params"] = {"k_neighbors": 3}
+        del params["k_neighbors"]
         eval(_qc_rerun_hint(sdata, labels_key="labels", tile_size=200), {"sq": sq, "sdata": sdata})
-        assert sdata.tables["labels_qc"].uns["tiling_stitch"]["params"]["close_radius"] == 5
+        assert sdata.tables["labels_qc"].uns["tiling_stitch"]["params"]["k_neighbors"] == 3
 
     def test_rerun_overwrites_without_growing_columns(self, sdata_tile_boundary):
         sdata, _ = sdata_tile_boundary
@@ -216,6 +235,94 @@ class TestAssignStitchGroups:
         for col in ("stitch_group_id", "is_stitched", "n_pieces", "stitch_confidence"):
             assert col in a2.obs.columns
         assert "tiling_stitch" in a2.uns
+
+
+class TestPairingContract:
+    """Function-level tests of the seam-restricted, rank-based pairing pipeline.
+
+    These exercise the stitcher directly on a hand-built two-sided cut (given the
+    seam bands + data scale that ``calculate_tiling_qc`` would supply), isolating
+    the pairing/scoring logic from detection.  A dense synthetic fixture is a poor
+    end-to-end vehicle here -- its uniform geometry makes seam *detection*
+    over-flag -- so the two-sided merge contract is locked in deterministically at
+    this level instead.
+    """
+
+    @staticmethod
+    def _two_sided_labels():
+        # One cell cut into a left half (id 1) and a right half (id 2) across a
+        # vertical seam at x~101, plus an off-seam distractor (id 3).  bboxes use
+        # the skimage convention (max exclusive), as _compute_outlier_bboxes returns.
+        H, W = 60, 220
+        arr = np.zeros((H, W), dtype=np.int32)
+        arr[20:40, 80:99] = 1  # left half:  cols 80..98
+        arr[20:40, 104:123] = 2  # right half: cols 104..122 (6 px seam gap)
+        arr[20:40, 160:180] = 3  # distractor, far from the seam
+        bboxes = {1: (20, 80, 40, 99), 2: (20, 104, 40, 123), 3: (20, 160, 40, 180)}
+        seams = {"v": [(101.0, 6.0, 50)], "h": []}
+        diameter = 20.0
+        return arr, bboxes, seams, diameter, H, W
+
+    def test_facing_halves_merge_off_seam_cell_ignored(self):
+        from squidpy.experimental.tl import _tiling_stitch as ts
+
+        arr, bboxes, seams, diameter, H, W = self._two_sided_labels()
+        scale = resolve_seam_scale(seam_params(), diameter)
+        edges, crops = ts._extract_cut_edges(arr, [1, 2, 3], bboxes=bboxes, seams=seams, scale=scale)
+        # Both halves put a cut edge on the seam; the off-seam distractor does not.
+        assert {e.cell_id for e in edges} == {1, 2}
+
+        cands = ts._enumerate_pair_candidates(edges, k_neighbors=5, candidate_min_iou=0.2)
+        pairs = ts._score_pairs(
+            cands, bboxes=bboxes, outlier_crops=crops, min_confidence=0.6, seams=seams, close_radius_min=2, H=H, W=W
+        )
+        merged = [p for p in pairs if {p.cell_a, p.cell_b} == {1, 2}]
+        assert len(merged) == 1
+        assert merged[0].confidence >= 0.6
+        assert 3 not in {p.cell_a for p in pairs} | {p.cell_b for p in pairs}
+
+    def test_enumeration_is_rank_based_not_absolute_gap(self):
+        # The two halves sit 6 px apart -- far beyond the old 3 px max_gap default.
+        # Rank-based (k-NN) enumeration must still surface them as a candidate.
+        from squidpy.experimental.tl import _tiling_stitch as ts
+
+        arr, bboxes, seams, diameter, _H, _W = self._two_sided_labels()
+        edges, _ = ts._extract_cut_edges(
+            arr, [1, 2], bboxes=bboxes, seams=seams, scale=resolve_seam_scale(seam_params(), diameter)
+        )
+        cands = ts._enumerate_pair_candidates(edges, k_neighbors=5, candidate_min_iou=0.2)
+        pair_ids = {(min(e.cell_id, c.cell_id), max(e.cell_id, c.cell_id)) for e, c, _ in cands}
+        assert (1, 2) in pair_ids
+
+    def test_pieces_farther_apart_than_the_seam_are_not_merged(self):
+        """A cut's two halves cannot be separated by more than the seam band they lie on.
+
+        The closing radius is scaled to each pair's own gap, so without a bound tied to the
+        measured seam any two aligned blobs get bridged by a disk large enough to join them
+        and then score as one compact, solid cell.
+        """
+        from squidpy.experimental.tl import _tiling_stitch as ts
+
+        H, W = 60, 260
+        arr = np.zeros((H, W), dtype=np.int32)
+        arr[20:40, 80:99] = 1  # left piece,  cols 80..98
+        arr[20:40, 127:146] = 2  # right piece, cols 127..145 -> 29 px apart
+        bboxes = {1: (20, 80, 40, 99), 2: (20, 127, 40, 146)}
+        # a ~20 px wide seam band covering both edges: the pieces are still farther apart
+        # from each other than the seam itself is wide, so they are not one cut cell.
+        seams = {"v": [(112.5, 10.0, 50)], "h": []}
+        diameter = 20.0
+
+        edges, crops = ts._extract_cut_edges(
+            arr, [1, 2], bboxes=bboxes, seams=seams, scale=resolve_seam_scale(seam_params(), diameter)
+        )
+        cands = ts._enumerate_pair_candidates(edges, k_neighbors=5, candidate_min_iou=0.2)
+        pairs = ts._score_pairs(
+            cands, bboxes=bboxes, outlier_crops=crops, min_confidence=0.6, seams=seams, close_radius_min=2, H=H, W=W
+        )
+        assert not [p for p in pairs if {p.cell_a, p.cell_b} == {1, 2}], (
+            "pieces 29 px apart across a 20 px seam were merged"
+        )
 
 
 class TestStitchVisual(PlotTester, metaclass=PlotTesterMeta):
