@@ -14,8 +14,8 @@ from scipy import stats
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
-from squidpy.gr._moran_moments import graph_coefficients, pearson3_pval, randomisation_moments
-from squidpy.gr._ppatterns import _find_min_max, _occur_count
+from squidpy.gr._moran_moments import graph_coefficients, moments_from_power_sums, pearson3_pval
+from squidpy.gr._ppatterns import _find_min_max, _moran_sums, _occur_count
 
 MORAN_K = "moranI"
 GEARY_C = "gearyC"
@@ -192,8 +192,10 @@ def test_randomisation_moments_match_enumeration() -> None:
         [n / w.sum() * (zc[list(p)] * (w @ zc[list(p)])).sum(0) / (zc * zc).sum(0) for p in permutations(range(n))]
     )
     coef = graph_coefficients(w)
-    for x in (z, sp.csc_matrix(z)):
-        mean, var, skew, _ = randomisation_moments(x, coef, w.sum())
+    for x in (z.T, sp.csr_matrix(z.T)):  # features x observations, through the kernel's dense and sparse paths
+        sums = _moran_sums(w, x, counts=None, lib=None, residualize=None)
+        np.testing.assert_allclose(n / w.sum() * sums[:, 0] / sums[:, 2], scores[0], rtol=1e-10)
+        mean, var, skew, _ = moments_from_power_sums(sums[:, 1:7].T, n, coef, w.sum())
         np.testing.assert_allclose(mean, scores.mean(0), rtol=1e-10)
         np.testing.assert_allclose(var, scores.var(0), rtol=1e-10)
         np.testing.assert_allclose(skew, stats.skew(scores), rtol=1e-10)

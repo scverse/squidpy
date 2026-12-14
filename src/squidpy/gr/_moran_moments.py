@@ -31,7 +31,6 @@ __all__ = [
     "join_moments",
     "moments_from_power_sums",
     "pearson3_pval",
-    "randomisation_moments",
     "triangles",
 ]
 
@@ -112,13 +111,6 @@ def graph_coefficients(w: sparse.spmatrix | NDArrayA) -> Coefficients:
     return coef
 
 
-def _power_sums(x: NDArrayA) -> NDArrayA:
-    """Sums of (z - mean)^s, s = 1..6, of each column of a dense ``x`` (observations x features)."""
-    z = np.asarray(x, dtype=np.float64)
-    z = z - z.mean(0)
-    return np.stack([(z**s).sum(0) for s in range(1, 7)])
-
-
 def moments_from_power_sums(
     sums: NDArrayA, n: int, coef: Coefficients, s0: float
 ) -> tuple[NDArrayA, NDArrayA, NDArrayA, NDArrayA]:
@@ -133,11 +125,6 @@ def moments_from_power_sums(
         skew = (m3 - 3 * m1 * m2 + 2 * m1**3) / var**1.5
         n_eff = n**2 / p[4]
     return m1, var, skew, n_eff
-
-
-def randomisation_moments(x: NDArrayA, coef: Coefficients, s0: float) -> tuple[NDArrayA, NDArrayA, NDArrayA, NDArrayA]:
-    """:func:`moments_from_power_sums` for the columns of a dense ``x`` (observations x features)."""
-    return moments_from_power_sums(_power_sums(x), x.shape[0], coef, s0)
 
 
 def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, two_tailed: bool) -> NDArrayA:
