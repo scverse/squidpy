@@ -12,7 +12,7 @@ from anndata import AnnData
 from scanpy import logging as logg
 from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
-from scipy.sparse import issparse, spmatrix
+from scipy.sparse import csr_matrix, issparse, spmatrix
 from scipy.spatial import cKDTree
 from sklearn.metrics import pairwise_distances
 from sklearn.preprocessing import normalize
@@ -178,11 +178,19 @@ def spatial_autocorr(
 
         - `'var_rand'` - exact variance of `'I'` under randomisation.
         - `'skew_rand'` - exact skewness of `'I'` under randomisation.
-        - `'pval_pearson3'` - p-value from a Pearson type III law with the exact randomisation mean, variance and
-          skewness, without permutations. It is NaN where three moments don't describe the null: on graphs with
-          self-loops, and for features with an effective number of observations ``n_eff = (sum z^2)^2 / sum z^4``
-          below 10 or fewer than 0.25 expected neighbouring pairs among them, ``n_eff (n_eff - 1) / 2`` times the mean
-          degree over ``n_obs``. On a 3,000-spot Visium section that is about 16 detecting spots for a 0/1 feature.
+        - `'n_eff'` - effective number of observations, ``(sum z^2)^2 / sum z^4``; the number of nonzero values for a
+          0/1 feature.
+        - `'n_pairs'` - expected number of neighbouring pairs among ``n_eff`` observations placed at random. It says
+          how far the null distribution of `'I'` is from smooth: below 0.25 it is mostly a point mass at "no
+          neighbouring pairs".
+        - `'pval_rand'` - p-value without permutations. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
+          `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness.
+          Sparser features (`'join_count'`) get the Poisson tail of the number of neighbouring pairs among their
+          nonzero observations, the black-black join count that `'I'` reduces to in that regime. It is NaN for dense
+          features below the cut-offs and on graphs with self-loops (`'test'` is `'none'`).
+        - `'p_min'` - smallest join-count p-value the feature could reach with its number of nonzero observations.
+        - `'testable'` - whether ``p_min <= 0.05``. A feature that is not testable was observed too rarely to be
+          called spatial on this graph at any arrangement.
 
     If ``n_perms != None``, additionally returns the following columns:
 
@@ -244,7 +252,10 @@ def spatial_autocorr(
         residualize = normalize_choice(residualize, ("log_total_counts", "nb_pearson"), name="residualize")
         if mode != "moran" or attr != "X" or use_raw:
             raise ValueError("`residualize` needs `mode='moran'`, `attr='X'` and `use_raw=False`.")
+        detected = vals != 0
         vals = _depth_residuals(adata, vals, genes=index, method=residualize, counts_layer=counts_layer, layer=layer)
+    elif mode == "moran":
+        detected = vals != 0
 
     params = {"mode": mode, "transformation": transformation, "two_tailed": two_tailed}
 
@@ -288,13 +299,15 @@ def spatial_autocorr(
     with np.errstate(divide="ignore"):
         pval_results = _p_value_calc(score, score_perms, g, params)
     if mode == "moran":
-        pval_results |= _pearson3_columns(g, vals, score, params["expected"], two_tailed)
+        pval_results |= _randomisation_columns(
+            g, vals, detected, score, expected=params["expected"], two_tailed=two_tailed
+        )
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
     df = pd.DataFrame(data_dict, index=index)
 
     if corr_method is not None:
-        for pv in filter(lambda x: "pval" in x, df.columns):
+        for pv in filter(lambda x: x.startswith("pval"), df.columns):
             ok = df[pv].notna().to_numpy()
             pvals_adj = np.full(len(df), np.nan)
             if ok.any():
@@ -350,22 +363,44 @@ def _depth_residuals(
     return np.clip((x - mu) / np.sqrt(mu + mu * mu / 100.0), -clip, clip)  # theta 100 (Lause et al. 2021)
 
 
-def _pearson3_columns(
-    g: spmatrix, vals: NDArrayA | spmatrix, score: NDArrayA, expected: float, two_tailed: bool
+def _randomisation_columns(
+    g: spmatrix,
+    vals: NDArrayA | spmatrix,
+    detected: NDArrayA | spmatrix,
+    score: NDArrayA,
+    *,
+    expected: float,
+    two_tailed: bool,
 ) -> dict[str, NDArrayA]:
-    """``var_rand``, ``skew_rand`` and ``pval_pearson3`` for the features in the rows of ``vals``."""
+    """Randomisation moments, trust scores and the permutation-free p-value per feature (rows of ``vals``)."""
+    n_feat, n = vals.shape
+    out = {k: np.full(n_feat, np.nan) for k in ("var_rand", "skew_rand", "n_eff", "n_pairs", "pval_rand", "p_min")}
+    out["test"] = np.full(n_feat, "none", dtype=object)
     if g.diagonal().any():
-        logg.warning("The graph has self-loops; `var_rand`, `skew_rand` and `pval_pearson3` are NaN")
-        nan = np.full(vals.shape[0], np.nan)
-        return {"var_rand": nan, "skew_rand": nan, "pval_pearson3": nan}
-    _, var, skew, n_eff = randomisation_moments(vals.T, graph_coefficients(g), float(g.sum()))
-    p = pearson3_pval(score, expected, var, skew, two_tailed)
-    pairs = n_eff * (n_eff - 1) / 2 * g.nnz / g.shape[0] ** 2  # expected neighbouring pairs among n_eff observations
-    lumpy = ~((n_eff >= _MIN_EFFECTIVE_N) & (pairs >= _MIN_NEIGHBOUR_PAIRS))
-    if lumpy.any():
-        logg.warning(f"{int(lumpy.sum())} features are too sparse for a three-moment fit; their `pval_pearson3` is NaN")
-    p[lumpy] = np.nan
-    return {"var_rand": var, "skew_rand": skew, "pval_pearson3": p}
+        logg.warning("The graph has self-loops; `var_rand`, `skew_rand` and `pval_rand` are NaN")
+        out["testable"] = np.zeros(n_feat, dtype=bool)
+        return out
+    _, out["var_rand"], out["skew_rand"], out["n_eff"] = randomisation_moments(vals.T, graph_coefficients(g), g.sum())
+    adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
+    pair_rate = adj.nnz / (n * (n - 1))  # chance that two random observations are neighbours
+    out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
+    pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
+    p3 = pearson3_pval(score, expected, out["var_rand"], out["skew_rand"], two_tailed)
+
+    d = csr_matrix(detected, dtype=np.float64)
+    m = np.asarray(d.sum(axis=1)).ravel()
+    joins = np.asarray((d @ adj).multiply(d).sum(axis=1)).ravel() / 2
+    lam = m * (m - 1) / 2 * pair_rate
+    max_joins = np.minimum(m * (m - 1) / 2, np.floor(m * adj.sum(axis=1).max() / 2))
+    pj = stats.poisson.sf(joins - 1, lam)
+    out["p_min"] = stats.poisson.sf(max_joins - 1, lam)
+    join_count = ~pearson3 & (m < n)
+    out["pval_rand"] = np.where(
+        pearson3, p3, np.where(join_count, np.minimum(2 * pj, 1.0) if two_tailed else pj, np.nan)
+    )
+    out["test"][pearson3], out["test"][join_count] = "pearson3", "join_count"
+    out["testable"] = pearson3 | (out["p_min"] <= 0.05)
+    return out
 
 
 def _score_helper(

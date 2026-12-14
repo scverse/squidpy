@@ -41,7 +41,7 @@ def test_spatial_autocorr_seq_par(dummy_adata: AnnData, mode: str):
     assert UNS_KEY in dummy_adata.uns.keys()
     assert "pval_sim_fdr_bh" in df
     assert "pval_norm_fdr_bh" in dummy_adata.uns[UNS_KEY]
-    n_rand = 4 if mode == "moran" else 0  # var_rand, skew_rand, pval_pearson3 and its correction
+    n_rand = 9 if mode == "moran" else 0  # randomisation columns and the corrected pval_rand
     assert dummy_adata.uns[UNS_KEY].columns.shape == (4 + n_rand,)
     assert df.columns.shape == (9 + n_rand,)
     # test pval_norm same
@@ -90,7 +90,7 @@ def test_spatial_autocorr_reproducibility(dummy_adata: AnnData, n_jobs: int, mod
     # these pval_norms don't use the seed anyway so the difference is not due to the seed
     np.testing.assert_allclose(df_1["pval_norm"].values, df_2["pval_norm"].values, atol=1e-12)
     np.testing.assert_allclose(df_1["var_norm"].values, df_2["var_norm"].values, atol=1e-12)
-    n_rand = 4 if mode == "moran" else 0
+    n_rand = 9 if mode == "moran" else 0
     assert dummy_adata.uns[UNS_KEY].columns.shape == (4 + n_rand,)
     assert df_2.columns.shape == (9 + n_rand,)
     # test highly variable
@@ -204,15 +204,22 @@ def test_pearson3_pval_uses_the_gamma_on_the_skewed_side() -> None:
     np.testing.assert_allclose(p[1], stats.gamma.sf(2 * np.sqrt(4 / 9) + 4 / 9, 4 / 9))
 
 
-def test_spatial_autocorr_pearson3(dummy_adata: AnnData) -> None:
-    """The Pearson III p-value is NaN for lumpy features and on graphs with self-loops, and a lone lumpy gene works."""
+def test_spatial_autocorr_sparse_features(dummy_adata: AnnData) -> None:
+    """Sparse features get the join-count p-value, dense ones Pearson III, and a lone sparse feature works."""
     dummy_adata.X[:195, 0] = 0  # 5 nonzero values
     df = spatial_autocorr(dummy_adata, mode="moran", copy=True)
-    assert np.isnan(df.loc["0", "pval_pearson3"])
-    assert df.drop(index="0")["pval_pearson3"].between(0, 1).all()
-    assert np.isnan(spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True)["pval_pearson3_fdr_bh"]).all()
+    assert df.loc["0", "test"] == "join_count"
+    assert (df.drop(index="0")["test"] == "pearson3").all()
+    assert df["pval_rand"].between(0, 1).all()
+    assert df.loc["0", "p_min"] > 0
+    assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True)["pval_rand_fdr_bh"].notna().all()
+
+
+def test_spatial_autocorr_self_loops(dummy_adata: AnnData) -> None:
     dummy_adata.obsp[Key.obsp.spatial_conn()].setdiag(1)
-    assert spatial_autocorr(dummy_adata, mode="moran", copy=True)["pval_pearson3"].isna().all()
+    df = spatial_autocorr(dummy_adata, mode="moran", copy=True)
+    assert df["pval_rand"].isna().all()
+    assert (df["test"] == "none").all()
 
 
 @pytest.mark.parametrize("residualize", ["log_total_counts", "nb_pearson"])
