@@ -185,10 +185,11 @@ def spatial_autocorr(
           neighbouring pairs".
         - `'pval_rand'` - p-value without permutations. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
           `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness.
-          Sparser features that are close to 0/1 (``n_eff`` at least half the size of the smaller of the nonzero and
-          zero classes; `'join_count'`) get the tail of the number of neighbouring pairs within that class (compound
-          Poisson over lone pairs, chains and triangles), the join count that `'I'` reduces to in that regime. Other
-          features below the cut-offs, constant features and graphs with self-loops get NaN (`'test'` is `'none'`).
+          Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
+          zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
+          pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
+          reduces to this join count. It is used where at most 2 such pairs are expected at random; features below the
+          cut-offs with more, constant features and graphs with self-loops get NaN (`'test'` is `'none'`).
         - `'p_min'` - lower bound on the smallest join-count p-value the feature could reach with its class size.
         - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'pearson3'`. A feature that is not testable was
           observed too rarely to be called spatial on this graph at any arrangement.
@@ -390,7 +391,7 @@ def _randomisation_columns(
     pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
     p3 = pearson3_pval(score, expected, out["var_rand"], out["skew_rand"], two_tailed)
 
-    # Join count within the minority class (nonzero or zero observations), for features close to 0/1 there
+    # Join count within the minority class (nonzero or zero observations)
     d = csr_matrix(detected, dtype=np.float64)
     m = np.asarray(d.sum(axis=1)).ravel()
     minority = np.minimum(m, n - m)
@@ -400,7 +401,8 @@ def _randomisation_columns(
     max_joins = np.minimum(minority * (minority - 1) / 2, np.floor(minority * adj.sum(axis=1).max() / 2))
     upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], np.tile(minority, 3), adj), 3)
     pj = np.where(score < expected, 1 - above_next, upper)  # either class clustering means positive autocorrelation
-    join_count = ~pearson3 & (minority > 0) & np.isfinite(score) & (out["n_eff"] >= minority / 2)
+    # within the range checked against exact placements (up to 2 expected pairs); beyond it the recursion is unreliable
+    join_count = ~pearson3 & (minority > 0) & np.isfinite(score) & (minority * (minority - 1) / 2 * pair_rate <= 2)
     if two_tailed:
         pj, p_min = np.minimum(2 * pj, 1.0), np.minimum(2 * p_min, 1.0)
     out["p_min"] = np.where(join_count, p_min, np.nan)
