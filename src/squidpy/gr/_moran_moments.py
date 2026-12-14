@@ -322,6 +322,10 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
         out[f, 7], out[f, 8], out[f, 9] = dptr[f + 1] - dptr[f], joins / 2, degsum
 
 
+BLOCK = 8
+"""Features that share one pass over the graph for the first centred term of :func:`depth_join_moments`."""
+
+
 @njit(nogil=True, cache=True)
 def depth_join_moments(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat positional arguments only
     lo,
@@ -347,12 +351,16 @@ def depth_join_moments(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: f
     pi depends on the library size only, so pairs and the second centred term go through E, the pair counts by
     library size (:func:`lib_pairs` of A), and triangles through their unique library size triples ``tri_u`` (counts
     ``tri_c``). The first centred term needs each observation's neighbour sum (``alib``: library size index of each
-    neighbour in A), O(nnz(A)), and only feeds the compound Poisson below one expected pair, so it is skipped above 2.
+    neighbour in A), O(nnz(A)) per BLOCK features, and only feeds the compound Poisson below one expected pair, so it
+    is skipped above 2.
     """
     n_u = ulib.shape[0]
     total = (ulib * uw).sum()
-    pu, pu2 = np.empty(n_u), np.empty(n_u)
+    pu = np.empty((hi - lo, n_u))
+    near = np.zeros(hi - lo, np.int64)  # features that need the first centred term
+    n_near = 0
     for f in range(lo, hi):
+        p = pu[f - lo]
         c = m[f] / total  # 1 - exp(-x) <= x: starts at or below the root of the concave f(c) = m, so Newton rises to it
         for _ in range(200):
             val = der = 0.0
@@ -365,29 +373,44 @@ def depth_join_moments(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: f
             if step <= 1e-15 * c:
                 break
         for u in range(n_u):
-            pu[u] = 1.0 - np.exp(-c * ulib[u])
+            p[u] = 1.0 - np.exp(-c * ulib[u])
             if m[f] > n / 2:
-                pu[u] = 1.0 - pu[u]
-            pu2[u] = pu[u] * pu[u]
+                p[u] = 1.0 - p[u]
         pairs = sq_far = 0.0
         for u in range(n_u):
             a1 = a2 = 0.0
             for e in range(eptr[u], eptr[u + 1]):
-                a1 += edat[e] * pu[eind[e]]
-                a2 += edat[e] * pu2[eind[e]]
-            pairs += pu[u] * a1
-            sq_far += pu[u] * a2
+                q = p[eind[e]]
+                a1 += edat[e] * q
+                a2 += edat[e] * q * q
+            pairs += p[u] * a1
+            sq_far += p[u] * a2
         t3 = 0.0
         for t in range(tri_c.shape[0]):
-            t3 += tri_c[t] * pu[tri_u[t, 0]] * pu[tri_u[t, 1]] * pu[tri_u[t, 2]]
-        sq_near = 0.0
+            t3 += tri_c[t] * p[tri_u[t, 0]] * p[tri_u[t, 1]] * p[tri_u[t, 2]]
+        out[f, 0], out[f, 1], out[f, 2] = pairs / 2, -sq_far / 2, t3
         if pairs / 2 < 2:
-            for i in range(n):
-                s1 = 0.0
-                for e in range(aptr[i], aptr[i + 1]):
-                    s1 += pu[alib[e]]
-                sq_near += pu[lib_idx[i]] * s1 * s1
-        out[f, 0], out[f, 1], out[f, 2] = pairs / 2, (sq_near - sq_far) / 2, t3
+            near[n_near] = f - lo
+            n_near += 1
+    pb = np.empty((n_u, BLOCK))  # BLOCK features share one pass over A
+    s1 = np.empty(BLOCK)
+    for b0 in range(0, n_near, BLOCK):
+        nb = min(BLOCK, n_near - b0)
+        pb[:] = 0.0
+        for b in range(nb):
+            pb[:, b] = pu[near[b0 + b]]
+        sq_near = np.zeros(BLOCK)
+        for i in range(n):
+            s1[:] = 0.0
+            for e in range(aptr[i], aptr[i + 1]):
+                u = alib[e]
+                for b in range(BLOCK):
+                    s1[b] += pb[u, b]
+            u = lib_idx[i]
+            for b in range(BLOCK):
+                sq_near[b] += pb[u, b] * s1[b] * s1[b]
+        for b in range(nb):
+            out[lo + near[b0 + b], 1] += sq_near[b] / 2
 
 
 def join_moments(sums: NDArrayA, m: NDArrayA, n: int) -> tuple[NDArrayA, NDArrayA, NDArrayA]:
