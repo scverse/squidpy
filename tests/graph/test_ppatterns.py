@@ -220,6 +220,15 @@ def test_join_count_sf_tiny_tail() -> None:
     np.testing.assert_allclose(p, stats.poisson.sf(7, 0.01), rtol=1e-6)
 
 
+def test_spatial_autocorr_shift_invariant(dummy_adata: AnnData) -> None:
+    """Moran's I and its moments ignore a constant shift, also when the mean is 1e4 times the spread."""
+    x = np.random.default_rng(0).normal(size=dummy_adata.n_obs)
+    dummy_adata.X[:, 0], dummy_adata.X[:, 1] = x, x + 1e4
+    df = spatial_autocorr(dummy_adata, mode="moran", genes=["0", "1"], copy=True)
+    cols = ["I", "var_rand", "skew_rand", "n_eff", "pval_rand"]
+    np.testing.assert_allclose(df.loc["1", cols].astype(float), df.loc["0", cols].astype(float), rtol=1e-6)
+
+
 def test_spatial_autocorr_degenerate_inputs(dummy_adata: AnnData) -> None:
     """Non-integer constants and graphs of fewer than 6 observations get NaN, not noise or an error."""
     dummy_adata.X[:, 0] = 0.1
