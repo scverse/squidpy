@@ -194,7 +194,8 @@ def spatial_autocorr(
         - `'pval_rand'` - p-value without permutations, for positive autocorrelation (``P(I >= observed)``) or, with
           ``two_tailed``, for either direction. Unlike `'pval_norm'`, the one-tailed value does not switch to the lower
           tail when `'I'` is below its expectation. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
-          `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness.
+          `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness,
+          floored at 1e-5 where ``n_pairs < 0.5``, below which the fit is not accurate.
           Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
           pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
@@ -343,8 +344,10 @@ def spatial_autocorr(
 
 
 # Where the three-moment fit held in permutation checks (hex grids of 300 to 100k spots, 10^6 permutations): at least
-# 10 effective observations, and at least 0.25 expected neighbouring pairs among them.
+# 10 effective observations, and at least 0.25 expected neighbouring pairs among them. Below 0.5 pairs the fit held only
+# down to p = 1e-5 on HD 8 um (10^8 permutations), so p is floored there; a gate of 0.5 would drop 0.8% of real calls.
 _MIN_EFFECTIVE_N, _MIN_NEIGHBOUR_PAIRS = 10, 0.25
+_FLOOR_PAIRS, _P_FLOOR = 0.5, 1e-5
 
 
 def _depth_residuals(
@@ -406,6 +409,7 @@ def _randomisation_columns(
     out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
     pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
     p3 = pearson3_pval(score, expected, out["var_rand"], out["skew_rand"], two_tailed)
+    p3 = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(p3, _P_FLOOR), p3)
 
     # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
     d = csr_matrix(detected, dtype=np.float64)

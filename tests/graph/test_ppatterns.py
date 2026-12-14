@@ -221,6 +221,14 @@ def test_spatial_autocorr_sparse_features(dummy_adata: AnnData) -> None:
     assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True)["pval_rand_fdr_bh"].notna().all()
 
 
+def test_spatial_autocorr_pval_floor(dummy_adata: AnnData, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pearson III p is floored at 1e-5 below _FLOOR_PAIRS neighbouring pairs."""
+    dummy_adata.X[:, 0] = dummy_adata.obsm[Key.obsm.spatial][:, 0]  # smooth gradient, p far below 1e-5
+    assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True).at["0", "pval_rand"] < 1e-5
+    monkeypatch.setattr("squidpy.gr._ppatterns._FLOOR_PAIRS", np.inf)
+    assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True).at["0", "pval_rand"] == 1e-5
+
+
 def test_spatial_autocorr_self_loops(dummy_adata: AnnData) -> None:
     dummy_adata.obsp[Key.obsp.spatial_conn()].setdiag(1)
     df = spatial_autocorr(dummy_adata, mode="moran", copy=True)
