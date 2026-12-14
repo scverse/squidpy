@@ -157,7 +157,7 @@ def spatial_autocorr(
 
             - `'log_total_counts'` - residuals of the values in ``layer`` (log-normalised) after regressing out log
               total counts, taken from ``counts_layer`` or :attr:`anndata.AnnData.obs` ``['total_counts']``.
-            - `'nb_pearson'` - analytic negative binomial Pearson residuals of ``counts_layer``, with mean
+            - `'nb_pearson'` (recommended) - analytic negative binomial Pearson residuals of ``counts_layer``, with mean
               ``total_counts * gene share`` and overdispersion 100, clipped at ``sqrt(n_obs)`` (Lause et al. 2021).
     counts_layer
         Layer in :attr:`anndata.AnnData.layers` with raw counts. Required for ``residualize = 'nb_pearson'``.
@@ -189,7 +189,9 @@ def spatial_autocorr(
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
           pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
           reduces to this join count. It is used where at most 20 such pairs are expected at random; features below the
-          cut-offs with more, constant features and graphs with self-loops get NaN (`'test'` is `'none'`).
+          cut-offs with more, constant features and graphs with self-loops get NaN (`'test'` is `'none'`). With
+          ``residualize``, sparse features also get NaN: their nonzero pattern follows sequencing depth, and the join
+          count would read that as clustering.
         - `'p_min'` - lower bound on the smallest join-count p-value the feature could reach with its class size.
         - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'pearson3'`. A feature that is not testable was
           observed too rarely to be called spatial on this graph at any arrangement.
@@ -302,7 +304,7 @@ def spatial_autocorr(
         pval_results = _p_value_calc(score, score_perms, g, params)
     if mode == "moran":
         pval_results |= _randomisation_columns(
-            g, vals, detected, score, expected=params["expected"], two_tailed=two_tailed
+            g, vals, detected, score, expected=params["expected"], two_tailed=two_tailed, join=residualize is None
         )
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
@@ -375,6 +377,7 @@ def _randomisation_columns(
     *,
     expected: float,
     two_tailed: bool,
+    join: bool,
 ) -> dict[str, NDArrayA]:
     """Randomisation moments, trust scores and the permutation-free p-value per feature (rows of ``vals``)."""
     n_feat, n = vals.shape
@@ -402,7 +405,10 @@ def _randomisation_columns(
     upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], np.tile(minority, 3), adj), 3)
     pj = np.where(score < expected, 1 - above_next, upper)  # either class clustering means positive autocorrelation
     # within the range checked against exact placements (up to 20 expected pairs)
-    join_count = ~pearson3 & (minority > 0) & np.isfinite(score) & (minority * (minority - 1) / 2 * pair_rate <= 20)
+    # The join count treats observations as equally likely to be nonzero, which spatially structured depth breaks
+    join_count = (
+        join & ~pearson3 & (minority > 0) & np.isfinite(score) & (minority * (minority - 1) / 2 * pair_rate <= 20)
+    )
     if two_tailed:
         pj, p_min = np.minimum(2 * pj, 1.0), np.minimum(2 * p_min, 1.0)
     out["p_min"] = np.where(join_count, p_min, np.nan)
