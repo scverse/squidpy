@@ -172,7 +172,7 @@ def test_spatial_autocorr_attr(dummy_adata: AnnData, attr: Literal["X", "obs", "
     spatial_autocorr(dummy_adata, attr=attr, mode="moran", layer=layer, genes=genes)
 
     df = dummy_adata.uns[MORAN_K]
-    np.testing.assert_array_equal(np.isfinite(df), True)
+    np.testing.assert_array_equal(np.isfinite(df.select_dtypes("number")), True)
     np.testing.assert_array_equal(sorted(df.index), sorted(index))
 
 

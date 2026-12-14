@@ -36,7 +36,7 @@ from squidpy._utils import (
     thread_map,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
-from squidpy.gr._moran_moments import graph_coefficients, pearson3_pval, randomisation_moments
+from squidpy.gr._moran_moments import graph_coefficients, join_count_sf, pearson3_pval, randomisation_moments
 from squidpy.gr._utils import (
     _assert_categorical_obs,
     _assert_connectivity_key,
@@ -185,8 +185,8 @@ def spatial_autocorr(
           neighbouring pairs".
         - `'pval_rand'` - p-value without permutations. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
           `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness.
-          Sparser features (`'join_count'`) get the Poisson tail of the number of neighbouring pairs among their
-          nonzero observations, the black-black join count that `'I'` reduces to in that regime. It is NaN for dense
+          Sparser features (`'join_count'`) get the tail of the number of neighbouring pairs among their nonzero
+          observations (compound Poisson over lone pairs, chains and triangles), the black-black join count that `'I'` reduces to in that regime. It is NaN for dense
           features below the cut-offs and on graphs with self-loops (`'test'` is `'none'`).
         - `'p_min'` - smallest join-count p-value the feature could reach with its number of nonzero observations.
         - `'testable'` - whether ``p_min <= 0.05``. A feature that is not testable was observed too rarely to be
@@ -390,10 +390,9 @@ def _randomisation_columns(
     d = csr_matrix(detected, dtype=np.float64)
     m = np.asarray(d.sum(axis=1)).ravel()
     joins = np.asarray((d @ adj).multiply(d).sum(axis=1)).ravel() / 2
-    lam = m * (m - 1) / 2 * pair_rate
     max_joins = np.minimum(m * (m - 1) / 2, np.floor(m * adj.sum(axis=1).max() / 2))
-    pj = stats.poisson.sf(joins - 1, lam)
-    out["p_min"] = stats.poisson.sf(max_joins - 1, lam)
+    pj, p_min = np.split(join_count_sf(np.r_[joins, max_joins], np.r_[m, m], adj), 2)
+    out["p_min"] = np.where(m < n, p_min, np.nan)  # no join count for features without zeros
     join_count = ~pearson3 & (m < n)
     out["pval_rand"] = np.where(
         pearson3, p3, np.where(join_count, np.minimum(2 * pj, 1.0) if two_tailed else pj, np.nan)
