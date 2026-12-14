@@ -179,8 +179,10 @@ def spatial_autocorr(
         - `'var_rand'` - exact variance of `'I'` under randomisation.
         - `'skew_rand'` - exact skewness of `'I'` under randomisation.
         - `'pval_pearson3'` - p-value from a Pearson type III law with the exact randomisation mean, variance and
-          skewness, without permutations. It is NaN where three moments don't describe the null: for features
-          whose effective number of observations ``(sum z^2)^2 / sum z^4`` is below 10, and on graphs with self-loops.
+          skewness, without permutations. It is NaN where three moments don't describe the null: on graphs with
+          self-loops, and for features with an effective number of observations ``n_eff = (sum z^2)^2 / sum z^4``
+          below 10 or fewer than 0.25 expected neighbouring pairs among them, ``n_eff (n_eff - 1) / 2`` times the mean
+          degree over ``n_obs``. On a 3,000-spot Visium section that is about 16 detecting spots for a 0/1 feature.
 
     If ``n_perms != None``, additionally returns the following columns:
 
@@ -310,8 +312,9 @@ def spatial_autocorr(
     _save_data(adata, attr="uns", key=mode_str + stat_str, data=df, time=start)
 
 
-# Below this effective number of observations the three-moment fit underestimated tail p-values in permutation checks.
-_MIN_EFFECTIVE_N = 10
+# Where the three-moment fit held in permutation checks (hex grids of 300 to 100k spots, 10^6 permutations): at least
+# 10 effective observations, and at least 0.25 expected neighbouring pairs among them.
+_MIN_EFFECTIVE_N, _MIN_NEIGHBOUR_PAIRS = 10, 0.25
 
 
 def _depth_residuals(
@@ -357,12 +360,10 @@ def _pearson3_columns(
         return {"var_rand": nan, "skew_rand": nan, "pval_pearson3": nan}
     _, var, skew, n_eff = randomisation_moments(vals.T, graph_coefficients(g), float(g.sum()))
     p = pearson3_pval(score, expected, var, skew, two_tailed)
-    lumpy = ~(n_eff >= _MIN_EFFECTIVE_N)
+    pairs = n_eff * (n_eff - 1) / 2 * g.nnz / g.shape[0] ** 2  # expected neighbouring pairs among n_eff observations
+    lumpy = ~((n_eff >= _MIN_EFFECTIVE_N) & (pairs >= _MIN_NEIGHBOUR_PAIRS))
     if lumpy.any():
-        logg.warning(
-            f"{int(lumpy.sum())} features have an effective number of observations below {_MIN_EFFECTIVE_N}; "
-            "their `pval_pearson3` is NaN"
-        )
+        logg.warning(f"{int(lumpy.sum())} features are too sparse for a three-moment fit; their `pval_pearson3` is NaN")
     p[lumpy] = np.nan
     return {"var_rand": var, "skew_rand": skew, "pval_pearson3": p}
 
