@@ -36,7 +36,15 @@ from squidpy._utils import (
     thread_map,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
-from squidpy.gr._moran_moments import graph_coefficients, join_count_sf, pearson3_pval, randomisation_moments
+from squidpy.gr._moran_moments import (
+    graph_coefficients,
+    join_count_sf,
+    join_moments,
+    pearson3_pval,
+    presence_probs,
+    randomisation_moments,
+    triangles,
+)
 from squidpy.gr._utils import (
     _assert_categorical_obs,
     _assert_connectivity_key,
@@ -189,9 +197,10 @@ def spatial_autocorr(
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
           pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
           reduces to this join count. It is used where at most 20 such pairs are expected at random; features below the
-          cut-offs with more, constant features and graphs with self-loops get NaN (`'test'` is `'none'`). With
-          ``residualize``, sparse features also get NaN: their nonzero pattern follows sequencing depth, and the join
-          count would read that as clustering.
+          cut-offs with more, constant features and graphs with self-loops get NaN (`'test'` is `'none'`). Without
+          ``residualize`` all observations are taken as equally likely to be nonzero. With it, each observation's
+          chance follows its library size, ``1 - exp(-c * total_counts)`` scaled to the observed count; otherwise
+          deep observations, which cluster, would make depth look like spatial structure.
         - `'p_min'` - lower bound on the smallest join-count p-value the feature could reach with its class size.
         - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'pearson3'`. A feature that is not testable was
           observed too rarely to be called spatial on this graph at any arrangement.
@@ -257,9 +266,11 @@ def spatial_autocorr(
         if mode != "moran" or attr != "X" or use_raw:
             raise ValueError("`residualize` needs `mode='moran'`, `attr='X'` and `use_raw=False`.")
         detected = vals != 0
-        vals = _depth_residuals(adata, vals, genes=index, method=residualize, counts_layer=counts_layer, layer=layer)
+        vals, lib = _depth_residuals(
+            adata, vals, genes=index, method=residualize, counts_layer=counts_layer, layer=layer
+        )
     elif mode == "moran":
-        detected = vals != 0
+        detected, lib = vals != 0, None
 
     params = {"mode": mode, "transformation": transformation, "two_tailed": two_tailed}
 
@@ -304,7 +315,7 @@ def spatial_autocorr(
         pval_results = _p_value_calc(score, score_perms, g, params)
     if mode == "moran":
         pval_results |= _randomisation_columns(
-            g, vals, detected, score, expected=params["expected"], two_tailed=two_tailed, join=residualize is None
+            g, vals, detected, score, expected=params["expected"], two_tailed=two_tailed, lib=lib
         )
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
@@ -342,8 +353,8 @@ def _depth_residuals(
     method: str,
     counts_layer: str | None,
     layer: str | None,
-) -> NDArrayA:
-    """Depth residuals as a dense ``features x obs`` array."""
+) -> tuple[NDArrayA, NDArrayA]:
+    """Depth residuals as a dense ``features x obs`` array, and the library size of each observation."""
     if counts_layer is not None:
         assert_key_in_adata(adata, counts_layer, attr="layers")
         lib = np.asarray(adata.layers[counts_layer].sum(axis=1), dtype=np.float64).ravel()
@@ -361,12 +372,12 @@ def _depth_residuals(
     if method == "log_total_counts":
         lc = np.log(lib) - np.log(lib).mean()
         x -= x.mean(axis=1, keepdims=True)
-        return x - np.outer(x @ lc / (lc @ lc), lc)
+        return x - np.outer(x @ lc / (lc @ lc), lc), lib
     mu = np.outer(x.sum(axis=1) / lib.sum(), lib)
     clip = np.sqrt(x.shape[1])
     with np.errstate(divide="ignore", invalid="ignore"):  # genes without counts get residual 0
         z = np.nan_to_num((x - mu) / np.sqrt(mu + mu * mu / 100.0))  # theta 100 (Lause et al. 2021)
-    return np.clip(z, -clip, clip)
+    return np.clip(z, -clip, clip), lib
 
 
 def _randomisation_columns(
@@ -377,7 +388,7 @@ def _randomisation_columns(
     *,
     expected: float,
     two_tailed: bool,
-    join: bool,
+    lib: NDArrayA | None,
 ) -> dict[str, NDArrayA]:
     """Randomisation moments, trust scores and the permutation-free p-value per feature (rows of ``vals``)."""
     n_feat, n = vals.shape
@@ -394,21 +405,27 @@ def _randomisation_columns(
     pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
     p3 = pearson3_pval(score, expected, out["var_rand"], out["skew_rand"], two_tailed)
 
-    # Join count within the minority class (nonzero or zero observations)
+    # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
     d = csr_matrix(detected, dtype=np.float64)
     m = np.asarray(d.sum(axis=1)).ravel()
     minority = np.minimum(m, n - m)
+    cand = np.flatnonzero(~pearson3 & (minority > 0) & np.isfinite(score))
     joins = np.asarray((d @ adj).multiply(d).sum(axis=1)).ravel() / 2
     # pairs among zeros = all pairs - pairs touching a nonzero observation
     joins = np.where(m > n / 2, adj.nnz / 2 - np.asarray(d @ adj.sum(axis=1)).ravel() + joins, joins)
     max_joins = np.minimum(minority * (minority - 1) / 2, np.floor(minority * adj.sum(axis=1).max() / 2))
-    upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], np.tile(minority, 3), adj), 3)
+    mean, chains, tri3 = (np.full(n_feat, np.nan) for _ in range(3))
+    tri = triangles(adj)
+    for a in range(0, len(cand), 256):
+        c = cand[a : a + 256]
+        # with depth removed, the chance of being nonzero follows depth; otherwise all observations are alike
+        pi = presence_probs(lib, m[c]) if lib is not None else np.broadcast_to(m[c] / n, (n, len(c)))
+        pi = np.where(m[c] > n / 2, 1 - pi, pi)
+        mean[c], chains[c], tri3[c] = join_moments(pi, minority[c], adj, tri)
+    moments = (np.tile(v, 3) for v in (mean, chains, tri3))
+    upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *moments), 3)
     pj = np.where(score < expected, 1 - above_next, upper)  # either class clustering means positive autocorrelation
-    # within the range checked against exact placements (up to 20 expected pairs)
-    # The join count treats observations as equally likely to be nonzero, which spatially structured depth breaks
-    join_count = (
-        join & ~pearson3 & (minority > 0) & np.isfinite(score) & (minority * (minority - 1) / 2 * pair_rate <= 20)
-    )
+    join_count = np.isin(np.arange(n_feat), cand) & (mean <= 20)  # range checked against exact placements
     if two_tailed:
         pj, p_min = np.minimum(2 * pj, 1.0), np.minimum(2 * p_min, 1.0)
     out["p_min"] = np.where(join_count, p_min, np.nan)

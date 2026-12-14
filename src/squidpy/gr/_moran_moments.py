@@ -17,11 +17,20 @@ from functools import cache
 from math import factorial, prod
 
 import numpy as np
+from numba import njit
 from scipy import sparse, stats
 
 from squidpy._utils import NDArrayA
 
-__all__ = ["graph_coefficients", "join_count_sf", "pearson3_pval", "randomisation_moments"]
+__all__ = [
+    "graph_coefficients",
+    "join_count_sf",
+    "join_moments",
+    "pearson3_pval",
+    "presence_probs",
+    "randomisation_moments",
+    "triangles",
+]
 
 Coefficients = dict[int, dict[tuple[int, ...], float]]
 
@@ -147,30 +156,85 @@ def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArray
     return np.minimum(2 * p, 1.0) if two_tailed else p
 
 
-def join_count_sf(joins: NDArrayA, m: NDArrayA, adj: sparse.csr_matrix, kmax: int = 128) -> NDArrayA:
-    """P(J >= joins) for J, the number of neighbouring pairs among ``m`` observations placed at random on ``adj``.
+@njit(cache=True)
+def _triangles(indptr: NDArrayA, indices: NDArrayA) -> NDArrayA:  # pragma: no cover - numba
+    out = []
+    for i in range(len(indptr) - 1):
+        for a in range(indptr[i], indptr[i + 1]):
+            j = indices[a]
+            if j <= i:
+                continue
+            for b in range(a + 1, indptr[i + 1]):
+                k = indices[b]
+                lo, hi = indptr[j], indptr[j + 1]
+                while lo < hi:  # binary search for k among j's neighbours
+                    mid = (lo + hi) // 2
+                    if indices[mid] < k:
+                        lo = mid + 1
+                    else:
+                        hi = mid
+                if lo < indptr[j + 1] and indices[lo] == k:
+                    out.append((i, j, k))
+    res = np.empty((len(out), 3), np.int64)
+    for t in range(len(out)):
+        res[t, 0], res[t, 1], res[t, 2] = out[t]
+    return res
 
-    Below one expected pair, J is a compound Poisson count of lone pairs, chains of three observations (2 pairs) and
-    triangles (3 pairs), each at its exact expected count, with the mean of J kept. Above it, J is Poisson with its
-    exact mean. In permutation checks (grids of 3k to 100k observations) a plain Poisson count underestimated
-    P(J >= 3) up to 3x below one expected pair, because it misses triangles, and the clump counts overstated the
-    variance above it; the two together stayed within 1.17x of exact up to 21 expected pairs. Tails beyond ``kmax``
-    pairs are bounded by P(J >= kmax), so the expected number of pairs should stay well below ``kmax``.
+
+def triangles(adj: sparse.csr_matrix) -> NDArrayA:
+    """Triangles ``(i < j < k)`` of a binary symmetric graph."""
+    adj = sparse.csr_matrix(adj)
+    adj.sort_indices()
+    return _triangles(adj.indptr, adj.indices)
+
+
+def presence_probs(lib: NDArrayA, m: NDArrayA, iters: int = 60) -> NDArrayA:
+    """Chance ``1 - exp(-c s_i)`` that observation i is nonzero, with ``c`` per feature so that they sum to ``m``."""
+    lib = np.asarray(lib, dtype=np.float64)[:, None]
+    lo, hi = np.full(m.shape, 1e-12), np.full(m.shape, 1e3 / lib.min())
+    for _ in range(iters):  # bisection on log c
+        mid = np.sqrt(lo * hi)
+        too_many = (1 - np.exp(-mid * lib)).sum(0) > m
+        hi, lo = np.where(too_many, mid, hi), np.where(too_many, lo, mid)
+    return 1 - np.exp(-np.sqrt(lo * hi) * lib)
+
+
+def join_moments(
+    pi: NDArrayA, m: NDArrayA, adj: sparse.csr_matrix, tri: NDArrayA
+) -> tuple[NDArrayA, NDArrayA, NDArrayA]:
+    """Expected neighbouring pairs, chains of three (exactly two pairs) and triangles among ``m`` nonzero observations.
+
+    ``pi`` (observations x features) are the chances of being nonzero and sum to ``m``. Products are scaled by
+    finite-population factors, so uniform ``pi = m / n`` gives the exact counts for ``m`` observations placed at random.
     """
     n = adj.shape[0]
-    deg = np.asarray(adj.sum(axis=1)).ravel()
-    triangles = adj.multiply(adj @ adj).sum() / 6
-    chains = (deg * (deg - 1) / 2).sum() - 3 * triangles  # 3-sets with exactly two pairs
     m = np.asarray(m, dtype=np.float64)
-    pick2, pick3 = m * (m - 1) / (n * (n - 1)), m * (m - 1) * (m - 2) / (n * (n - 1) * (n - 2))
-    mean = pick2 * adj.nnz / 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        f2 = np.where(m > 1, (m - 1) / m * n / (n - 1), 0)
+        f3 = np.where(m > 2, (m - 1) * (m - 2) / m**2 * n * n / ((n - 1) * (n - 2)), 0)
+    a_pi = adj @ pi
+    tri3 = (pi[tri[:, 0]] * pi[tri[:, 1]] * pi[tri[:, 2]]).sum(0) if len(tri) else np.zeros(pi.shape[1])
+    centred = (pi * (a_pi**2 - adj @ pi**2)).sum(0) / 2  # 3-sets with two or three pairs, counted at their centre
+    return (pi * a_pi).sum(0) / 2 * f2, (centred - 3 * tri3) * f3, tri3 * f3
+
+
+def join_count_sf(joins: NDArrayA, mean: NDArrayA, chains: NDArrayA, tri: NDArrayA, kmax: int = 128) -> NDArrayA:
+    """P(J >= joins) for J, the number of neighbouring pairs among the nonzero observations, from its expected pairs,
+    chains and triangles (:func:`join_moments`).
+
+    Below one expected pair, J is a compound Poisson count of lone pairs, chains (2 pairs) and triangles (3 pairs);
+    above it, J is Poisson. In permutation checks (grids of 3k to 100k observations) a plain Poisson count
+    underestimated P(J >= 3) up to 3x below one expected pair, because it misses triangles, and the clump counts
+    overstated the variance above it; the two together stayed within 1.17x of exact up to 21 expected pairs. Tails
+    beyond ``kmax`` pairs are bounded by P(J >= kmax).
+    """
     sparse_regime = mean < 1
-    rate3, rate2 = np.where(sparse_regime, pick3 * triangles, 0), np.where(sparse_regime, pick3 * chains, 0)
+    rate3, rate2 = np.where(sparse_regime, tri, 0), np.where(sparse_regime, chains, 0)
     rates = np.stack([np.maximum(mean - 2 * rate2 - 3 * rate3, 0), rate2, rate3])  # clump sizes 1, 2, 3
-    pmf = np.zeros((kmax, m.size))
+    pmf = np.zeros((kmax, np.size(mean)))
     pmf[0] = np.exp(-rates.sum(0))
     for j in range(1, kmax):  # Panjer recursion: j p_j = sum_s s rate_s p_(j - s)
         pmf[j] = sum(s * rates[s - 1] * pmf[j - s] for s in (1, 2, 3) if j >= s) / j
     k = np.clip(np.asarray(joins, dtype=np.int64), 0, kmax - 1)
     below = np.cumsum(pmf, axis=0) - pmf  # P(J < j)
-    return np.clip(1 - below[k, np.arange(m.size)], 0.0, 1.0)
+    return np.clip(1 - below[k, np.arange(np.size(mean))], 0.0, 1.0)

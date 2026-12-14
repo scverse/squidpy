@@ -240,6 +240,20 @@ def test_spatial_autocorr_residualize_removes_depth(dummy_adata: AnnData, residu
     assert abs(adjusted["I"].median()) < 0.05
 
 
+def test_spatial_autocorr_join_count_follows_depth(dummy_adata: AnnData) -> None:
+    """With depth removed, sparse genes detected more often in deep observations are not called spatial."""
+    rng = np.random.default_rng(0)
+    lib = 200 + 8 * dummy_adata.obsm[Key.obsm.spatial][:, 0]  # deep observations sit together
+    counts = rng.poisson(np.outer(lib, np.full(dummy_adata.n_vars, 2e-5))).astype(float)
+    counts[:, 0] = rng.poisson(lib / 50)  # keeps every observation nonzero for the depth model
+    dummy_adata.layers["counts"] = counts
+    dummy_adata.X = counts
+    df = spatial_autocorr(dummy_adata, mode="moran", copy=True, residualize="nb_pearson", counts_layer="counts")
+    sparse = df[df["test"] == "join_count"]
+    assert len(sparse) > 50
+    assert (sparse["pval_rand"] < 0.05).mean() < 0.15
+
+
 def test_spatial_autocorr_residualize_needs_counts(dummy_adata: AnnData) -> None:
     with pytest.raises(ValueError, match="counts_layer"):
         spatial_autocorr(dummy_adata, mode="moran", residualize="nb_pearson")
