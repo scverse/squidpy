@@ -12,13 +12,13 @@ from anndata.acc import A
 from legacy_api_wrap import legacy_api
 from scanpy.get import obs_df
 from scanpy.plotting.legacy import mpl_settings as _mpl_settings
-from scanpy.plotting.legacy._tools.scatterplots import _add_categorical_legend as add_categorical_legend
-from scanpy.plotting.legacy._tools.scatterplots import _panel_grid as panel_grid
-from scanpy.plotting.legacy._utils import (
+from scanpy_v1_plotting._tools.scatterplots import _add_categorical_legend as add_categorical_legend
+from scanpy_v1_plotting._tools.scatterplots import _panel_grid as panel_grid
+from scanpy_v1_plotting._utils import (
     add_colors_for_categorical_sample_annotation,
     set_default_colors_for_categorical_obs,
 )
-from scanpy.plotting.legacy.palettes import default_102 as default_palette
+from scanpy_v1_plotting.palettes import default_102 as default_palette
 
 if TYPE_CHECKING:
     import numpy as np

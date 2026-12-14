@@ -11,10 +11,10 @@ from typing import Any, Literal
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scanpy as sc
 import seaborn as sns
 from anndata import AnnData
 from matplotlib.axes import Axes
+from scanpy_v1_plotting import DotPlot
 
 from squidpy._compat import old_positionals
 from squidpy._constants._pkg_constants import Key
@@ -309,7 +309,7 @@ def nhood_enrichment_dotplot(
     ax
         Axes, :class:`matplotlib.axes.Axes`.
     kwargs
-        Keyword arguments for :meth:`scanpy.pl.DotPlot.style`.
+        Keyword arguments for :meth:`scanpy_v1_plotting.DotPlot.style`.
 
     Returns
     -------
@@ -348,7 +348,7 @@ def nhood_enrichment_dotplot(
     else:
         vmin = vmax = vcenter = None
     dp = (
-        sc.pl.DotPlot(
+        DotPlot(
             grid,
             var_names=cats,
             groupby=cluster_key,

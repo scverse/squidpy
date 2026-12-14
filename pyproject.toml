@@ -65,6 +65,7 @@ dependencies = [
   "pooch>=1.6",
   "pyyaml>=6",
   "scanpy>=1.13.1",                     # scanpy.io.read_10x_*; 1.13.1 caps settings.n_jobs at the CPU count
+  "scanpy-v1-plotting>=1.0.1",
   "scikit-image>=0.26",
   # due to https://github.com/scikit-image/scikit-image/issues/6850 breaks rescale ufunc
   "scikit-learn>=0.24",

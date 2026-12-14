@@ -7,11 +7,11 @@ from typing import Any, Literal
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scanpy as sc
 from anndata import AnnData
 from matplotlib.axes import Axes
 from matplotlib.colorbar import ColorbarBase
 from scanpy import logging as logg
+from scanpy_v1_plotting import DotPlot
 from scipy.cluster import hierarchy as sch
 
 from squidpy._compat import old_positionals
@@ -26,7 +26,7 @@ __all__ = ["ligrec"]
 _SEP = " | "  # cluster separator
 
 
-class CustomDotplot(sc.pl.DotPlot):
+class CustomDotplot(DotPlot):
     BASE = 10
 
     DEFAULT_LARGEST_DOT = 50.0
@@ -207,7 +207,7 @@ def ligrec(
         Title of the plot.
     %(plotting_save)s
     kwargs
-        Keyword arguments for :meth:`scanpy.pl.DotPlot.style` or :meth:`scanpy.pl.DotPlot.legend`.
+        Keyword arguments for :meth:`scanpy_v1_plotting.DotPlot.style` or :meth:`scanpy_v1_plotting.DotPlot.legend`.
 
     Returns
     -------
@@ -394,12 +394,12 @@ def ligrec(
             figsize=figsize,
         )
         .style(
-            **_filter_kwargs(sc.pl.DotPlot.style, kwargs),
+            **_filter_kwargs(DotPlot.style, kwargs),
         )
         .legend(
             size_title=r"$-\log_{10} ~ P$",
             colorbar_title=r"$log_2(\frac{molecule_1 + molecule_2}{2} + 1)$",
-            **_filter_kwargs(sc.pl.DotPlot.legend, kwargs),
+            **_filter_kwargs(DotPlot.legend, kwargs),
         )
     )
     if dendrogram in ("interacting_molecules", "interacting_clusters"):
