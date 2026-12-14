@@ -43,8 +43,10 @@ from squidpy.gr._moran_moments import (
     graph_coefficients,
     join_count_sf,
     join_moments,
+    lib_pairs,
     moments_from_power_sums,
     pearson3_pval,
+    run_tasks,
     triangles,
 )
 from squidpy.gr._utils import (
@@ -295,9 +297,10 @@ def spatial_autocorr(
     if transformation:  # row-normalize
         normalize(g, norm="l1", axis=1, copy=False)
 
+    n_threads = get_n_numba_threads(n_jobs)
     if mode == "moran":  # one pass gives the score and everything the randomisation columns need
         counts = adata[:, index].layers[counts_layer] if residualize == "nb_pearson" else None
-        sums = _moran_sums(g, vals, counts=counts, lib=lib, residualize=residualize)
+        sums = _moran_sums(g, vals, counts=counts, lib=lib, residualize=residualize, n_threads=n_threads)
         with np.errstate(divide="ignore", invalid="ignore"):
             score = adata.n_obs / g.sum() * sums[:, 0] / sums[:, 2]
     else:
@@ -325,7 +328,7 @@ def spatial_autocorr(
         pval_results = _p_value_calc(score, score_perms, g, params)
     if mode == "moran":
         pval_results |= _randomisation_columns(
-            g, sums, score, expected=params["expected"], two_tailed=two_tailed, lib=lib
+            g, sums, score, expected=params["expected"], two_tailed=two_tailed, lib=lib, n_threads=n_threads
         )
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
@@ -373,6 +376,14 @@ def _library_size(adata: AnnData, *, method: str, counts_layer: str | None, laye
     return lib
 
 
+def _lib_index(lib: NDArrayA | None, n: int) -> tuple[NDArrayA, NDArrayA, NDArrayA]:
+    """Unique library sizes, each observation's index into them and their counts; one size for no library."""
+    if lib is None:
+        return np.ones(1), np.zeros(n, dtype=np.int32), np.full(1, float(n))
+    ulib, idx, cnt = np.unique(lib, return_inverse=True, return_counts=True)
+    return ulib, idx.astype(np.int32), cnt.astype(np.float64)
+
+
 def _moran_sums(
     g: spmatrix,
     vals: NDArrayA | spmatrix,
@@ -380,20 +391,25 @@ def _moran_sums(
     counts: spmatrix | NDArrayA | None,
     lib: NDArrayA | None,
     residualize: str | None,
+    n_threads: int = 1,
 ) -> NDArrayA:
     """:func:`feature_sums` per feature (rows of ``vals``), on the values or their depth residuals."""
     ptr, ind = partial(np.asarray, dtype=np.int64), partial(np.asarray, dtype=np.int32)
     w = csr_matrix(g, dtype=np.float64)
+    wt = csr_matrix(w.T)
     adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
     det = csc_matrix(vals.T, dtype=np.float64, copy=True)  # copies: eliminate_zeros must not touch the input
     det.eliminate_zeros()  # nonzero pattern: the observed values, before any residuals
     c = det if counts is None else csc_matrix(counts, dtype=np.float64, copy=True)
     c.eliminate_zeros()
-    ulib, lib_idx, uw = np.unique(np.ones(1) if lib is None else lib, return_inverse=True, return_counts=True)
+    ulib, lib_idx, uw = _lib_index(lib, w.shape[0])
+    e = lib_pairs(w, lib_idx, len(ulib))
     out = np.empty((det.shape[1], 10))
-    feature_sums(
-        ptr(w.indptr), ind(w.indices), w.data, ptr(adj.indptr), ind(adj.indices), ptr(c.indptr), ind(c.indices), c.data,
-        ptr(det.indptr), ind(det.indices), ind(lib_idx), ulib, uw.astype(np.float64),
+    run_tasks(
+        feature_sums, det.shape[1], n_threads,
+        ptr(w.indptr), ind(w.indices), w.data, lib_idx[w.indices], ptr(wt.indptr), ind(wt.indices), wt.data,
+        lib_idx[wt.indices], ptr(e.indptr), ind(e.indices), e.data, ptr(adj.indptr), ind(adj.indices),
+        ptr(c.indptr), ind(c.indices), c.data, ptr(det.indptr), ind(det.indices), lib_idx, ulib, uw,
         {None: 0, "log_total_counts": 1, "nb_pearson": 2}[residualize], out,
     )  # fmt: skip
     return out
@@ -407,6 +423,7 @@ def _randomisation_columns(
     expected: float,
     two_tailed: bool,
     lib: NDArrayA | None,
+    n_threads: int = 1,
 ) -> dict[str, NDArrayA]:
     """Randomisation moments, trust scores and the permutation-free p-value per feature, from :func:`_moran_sums`."""
     n_feat, n = len(score), g.shape[0]
@@ -440,8 +457,15 @@ def _randomisation_columns(
         p = minority[cand] / n
         js[cand] = np.c_[p**2 * adj.nnz / 2, p**3 * (deg * (deg - 1.0)).sum() / 2, p**3 * len(tri)]
     elif cand.any():  # with depth removed, the chance of being nonzero follows depth
-        ulib, lib_idx, uw = np.unique(lib, return_inverse=True, return_counts=True)
-        js[cand] = depth_join_moments(adj.indptr, adj.indices, tri, lib_idx, ulib, uw.astype(np.float64), m[cand])
+        ulib, lib_idx, uw = _lib_index(lib, n)
+        e = lib_pairs(adj, lib_idx, len(ulib))
+        tri_u, tri_c = np.unique(np.sort(lib_idx[tri], axis=1).reshape(-1, 3), axis=0, return_counts=True)
+        sel = np.empty((int(cand.sum()), 3))
+        run_tasks(
+            depth_join_moments, len(sel), n_threads, m[cand], n, ulib, uw, e.indptr, e.indices, e.data,
+            adj.indptr, lib_idx[adj.indices], lib_idx, tri_u.astype(np.int32), tri_c.astype(np.float64), sel,
+        )  # fmt: skip
+        js[cand] = sel
     mean, chains, tri3 = join_moments(js, minority, n)
     moments = (np.tile(v, 3) for v in (mean, chains, tri3))
     upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *moments), 3)
