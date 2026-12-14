@@ -177,6 +177,10 @@ def triangles(adj: sparse.csr_matrix) -> NDArrayA:
     return _triangles(adj.indptr, adj.indices)
 
 
+BLOCK = 8
+"""Features that share one pass over the graph in the residual modes of :func:`feature_sums`."""
+
+
 @njit(parallel=True, cache=True)
 def feature_sums(  # noqa: PLR0917  # pragma: no cover - numba: flat positional arguments only
     wptr: NDArrayA,
@@ -189,8 +193,9 @@ def feature_sums(  # noqa: PLR0917  # pragma: no cover - numba: flat positional 
     cval: NDArrayA,
     dptr: NDArrayA,
     dind: NDArrayA,
-    lib: NDArrayA,
-    lc: NDArrayA,
+    lib_idx: NDArrayA,
+    ulib: NDArrayA,
+    uw: NDArrayA,
     mode: int,
     out: NDArrayA,
 ) -> None:
@@ -198,11 +203,12 @@ def feature_sums(  # noqa: PLR0917  # pragma: no cover - numba: flat positional 
     count, pairs in A among the nonzero observations, sum of their A-degrees), with z the centred values.
 
     ``mode`` 0: the column itself, summed over its nonzeros only, O(nnz * degree). 1: its residual on the centred log
-    library size ``lc``; 2: its NB Pearson residual (theta 100, clipped at sqrt(n)) from counts and library size ``lib``.
-    Residuals are dense, so modes 1 and 2 build them per feature in an O(n) buffer, O(n + nnz(W)). Nonzero observations
-    are those listed in the CSC pattern ``d`` (the values before residuals).
+    library size; 2: its NB Pearson residual (theta 100, clipped at sqrt(n)). A residual where the count is 0 depends on
+    the library size only, so it is computed per unique library size ``ulib`` (``uw`` observations each, observation i
+    has ``ulib[lib_idx[i]]``) and the power sums cost O(#unique + nnz). z'Wz needs the dense residual: BLOCK features
+    share one pass over W, O(n + nnz(W)) per block. Nonzero observations are those in the CSC pattern ``d``.
     """
-    n = wptr.shape[0] - 1
+    n, n_feat = wptr.shape[0] - 1, cptr.shape[0] - 1
     s0 = 0.0
     rows = np.zeros(n)  # row + column sums of W, for the centring of mode 0
     for i in range(n):
@@ -210,147 +216,154 @@ def feature_sums(  # noqa: PLR0917  # pragma: no cover - numba: flat positional 
             s0 += wdat[e]
             rows[i] += wdat[e]
             rows[wind[e]] += wdat[e]
-    lsum, lcc = lib.sum(), (lc * lc).sum()
-    clip = np.sqrt(n)
-    n_feat = cptr.shape[0] - 1
-    chunk = max(1, -(-n_feat // (4 * numba.get_num_threads())))
-    for task in numba.prange(-(-n_feat // chunk)):
-        z = np.zeros(n)  # mode 0: values at nonzeros, else 0 (reset after each feature); modes 1, 2: the residual
+    n_tasks = 4 * numba.get_num_threads()
+    if mode == 0:
+        per = max(1, -(-n_feat // n_tasks))
+        for task in numba.prange(-(-n_feat // per)):
+            z = np.zeros(n)  # values at the current feature's nonzeros, else 0 (reset after each feature)
+            for f in range(task * per, min(n_feat, (task + 1) * per)):
+                _sparse_feature(f, n, s0, rows, wptr, wind, wdat, cptr, cind, cval, z, out)
+    else:
+        n_blocks = -(-n_feat // BLOCK)
+        per = max(1, -(-n_blocks // n_tasks))
+        for task in numba.prange(-(-n_blocks // per)):
+            zb = np.empty((n, BLOCK))  # the block's centred residuals, observations x features
+            base = np.empty((ulib.shape[0], BLOCK))
+            for blk in range(task * per, min(n_blocks, (task + 1) * per)):
+                _residual_block(
+                    blk * BLOCK, n, wptr, wind, wdat, cptr, cind, cval, lib_idx, ulib, uw, mode, zb, base, out
+                )
+    per = max(1, -(-n_feat // n_tasks))
+    for task in numba.prange(-(-n_feat // per)):
         mark = np.zeros(n, np.bool_)
-        for f in range(task * chunk, min(n_feat, (task + 1) * chunk)):
-            _one_feature(
-                f,
-                n,
-                s0,
-                rows,
-                lsum,
-                lcc,
-                clip,
-                wptr,
-                wind,
-                wdat,
-                aptr,
-                aind,
-                cptr,
-                cind,
-                cval,
-                dptr,
-                dind,
-                lib,
-                lc,
-                mode,
-                z,
-                mark,
-                out,
-            )
+        for f in range(task * per, min(n_feat, (task + 1) * per)):
+            joins = degsum = 0.0
+            for t in range(dptr[f], dptr[f + 1]):
+                mark[dind[t]] = True
+            for t in range(dptr[f], dptr[f + 1]):
+                i = dind[t]
+                degsum += aptr[i + 1] - aptr[i]
+                for e in range(aptr[i], aptr[i + 1]):
+                    joins += mark[aind[e]]
+            for t in range(dptr[f], dptr[f + 1]):
+                mark[dind[t]] = False
+            out[f, 7], out[f, 8], out[f, 9] = dptr[f + 1] - dptr[f], joins / 2, degsum
 
 
 @njit(cache=True)
-def _one_feature(  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover - numba
-    f,
-    n,
-    s0,
-    rows,
-    lsum,
-    lcc,
-    clip,
-    wptr,
-    wind,
-    wdat,
-    aptr,
-    aind,
-    cptr,
-    cind,
-    cval,
-    dptr,
-    dind,
-    lib,
-    lc,
-    mode,
-    z,
-    mark,
-    out,
-):  # numba: flat positional arguments; z and mark are the calling thread's buffers
+def _sparse_feature(f, n, s0, rows, wptr, wind, wdat, cptr, cind, cval, z, out):  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover
     lo, hi = cptr[f], cptr[f + 1]
-    tot = 0.0
+    mu = 0.0
     for t in range(lo, hi):
-        tot += cval[t]
+        mu += cval[t]
+        z[cind[t]] = cval[t]
+    mu /= n
+    q = lin = 0.0
     sums = np.zeros(6)
-    q = 0.0
-    if mode == 0:
-        mu = tot / n
-        lin = 0.0
+    for t in range(lo, hi):
+        i, v = cind[t], cval[t]
+        acc = 0.0
+        for e in range(wptr[i], wptr[i + 1]):
+            acc += wdat[e] * z[wind[e]]
+        q += v * acc
+        lin += v * rows[i]
+        d, dk = v - mu, 1.0
+        for k in range(6):
+            dk *= d
+            sums[k] += dk
+    dk = 1.0
+    for k in range(6):
+        dk *= -mu
+        sums[k] += (n - (hi - lo)) * dk
+    for t in range(lo, hi):
+        z[cind[t]] = 0.0
+    out[f, 0] = q - mu * lin + mu * mu * s0  # sum_ij w_ij (x_i - mu)(x_j - mu)
+    out[f, 1:7] = sums
+
+
+@njit(cache=True)
+def _residual(v, u, b, ulib, mode, rate, clip, base):  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover
+    """Residual of count (mode 2) or value (mode 1) ``v`` at an observation with library size index ``u``."""
+    if mode == 1:
+        return base[u, b] + v
+    m = ulib[u] * rate
+    return min(max((v - m) / np.sqrt(m + m * m / 100.0), -clip), clip)
+
+
+@njit(cache=True)
+def _residual_block(f0, n, wptr, wind, wdat, cptr, cind, cval, lib_idx, ulib, uw, mode, zb, base, out):  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover
+    n_u, nb = ulib.shape[0], min(BLOCK, cptr.shape[0] - 1 - f0)
+    clip = np.sqrt(n)
+    llib = np.log(ulib)
+    lmean = (uw * llib).sum() / n
+    lcc = (uw * (llib - lmean) ** 2).sum()
+    zbar = np.zeros(BLOCK)
+    rate = np.zeros(BLOCK)
+    base[:] = 0.0  # unused block columns stay 0
+    for b in range(nb):
+        lo, hi = cptr[f0 + b], cptr[f0 + b + 1]
+        if mode == 1:  # x - mean - beta * lc, lc the centred log library size
+            tot = beta = 0.0
+            for t in range(lo, hi):
+                tot += cval[t]
+                beta += cval[t] * (llib[lib_idx[cind[t]]] - lmean)
+            for u in range(n_u):
+                base[u, b] = -tot / n - beta / lcc * (llib[u] - lmean)
+        else:
+            tot = 0.0
+            for t in range(lo, hi):
+                tot += cval[t]
+            rate[b] = tot / (uw * ulib).sum()
+            if tot > 0:  # no counts: residual 0, a constant feature
+                for u in range(n_u):
+                    m = ulib[u] * rate[b]
+                    base[u, b] = max(-m / np.sqrt(m + m * m / 100.0), -clip)
+        mean = 0.0
+        for u in range(n_u):
+            mean += uw[u] * base[u, b]
         for t in range(lo, hi):
-            z[cind[t]] = cval[t]
-        for t in range(lo, hi):
-            i, v = cind[t], cval[t]
-            acc = 0.0
-            for e in range(wptr[i], wptr[i + 1]):
-                acc += wdat[e] * z[wind[e]]
-            q += v * acc
-            lin += v * rows[i]
-            d, dk = v - mu, 1.0
+            u = lib_idx[cind[t]]
+            mean += _residual(cval[t], u, b, ulib, mode, rate[b], clip, base) - base[u, b]
+        zbar[b] = mean / n
+        sums = np.zeros(6)
+        for u in range(n_u):
+            d, dk = base[u, b] - zbar[b], 1.0
             for k in range(6):
                 dk *= d
-                sums[k] += dk
-        q += -mu * lin + mu * mu * s0
-        dk = 1.0
-        for k in range(6):
-            dk *= -mu
-            sums[k] += (n - (hi - lo)) * dk
+                sums[k] += uw[u] * dk
         for t in range(lo, hi):
-            z[cind[t]] = 0.0
-    else:
-        if mode == 1:
-            mu, beta = tot / n, 0.0
-            for t in range(lo, hi):
-                beta += cval[t] * lc[cind[t]]
-            beta /= lcc
-            for i in range(n):
-                z[i] = -mu - beta * lc[i]
-            for t in range(lo, hi):
-                z[cind[t]] += cval[t]
-        elif tot == 0:  # no counts: residual 0, so the feature is constant
-            z[:] = 0.0
-        else:
-            rate = tot / lsum
-            for i in range(n):
-                m = lib[i] * rate
-                z[i] = max(-m / np.sqrt(m + m * m / 100.0), -clip)
-            for t in range(lo, hi):
-                i = cind[t]
-                m = lib[i] * rate
-                z[i] = min(max((cval[t] - m) / np.sqrt(m + m * m / 100.0), -clip), clip)
-        mean = 0.0
-        for i in range(n):
-            mean += z[i]
-        mean /= n
-        for i in range(n):
-            z[i] -= mean
-            dk = 1.0
+            u = lib_idx[cind[t]]
+            d, e, dk, ek = (
+                _residual(cval[t], u, b, ulib, mode, rate[b], clip, base) - zbar[b],
+                base[u, b] - zbar[b],
+                1.0,
+                1.0,
+            )
             for k in range(6):
-                dk *= z[i]
-                sums[k] += dk
-        for i in range(n):
-            acc = 0.0
-            for e in range(wptr[i], wptr[i + 1]):
-                acc += wdat[e] * z[wind[e]]
-            q += z[i] * acc
-    joins = degsum = 0.0
-    for t in range(dptr[f], dptr[f + 1]):
-        mark[dind[t]] = True
-    for t in range(dptr[f], dptr[f + 1]):
-        i = dind[t]
-        degsum += aptr[i + 1] - aptr[i]
-        for e in range(aptr[i], aptr[i + 1]):
-            joins += mark[aind[e]]
-    for t in range(dptr[f], dptr[f + 1]):
-        mark[dind[t]] = False
-    out[f, 0] = q
-    out[f, 1:7] = sums
-    out[f, 7] = dptr[f + 1] - dptr[f]
-    out[f, 8] = joins / 2
-    out[f, 9] = degsum
+                dk *= d
+                ek *= e
+                sums[k] += dk - ek
+        out[f0 + b, 1:7] = sums
+    for i in range(n):
+        u = lib_idx[i]
+        for b in range(BLOCK):
+            zb[i, b] = base[u, b] - zbar[b]
+    for b in range(nb):
+        for t in range(cptr[f0 + b], cptr[f0 + b + 1]):
+            i = cind[t]
+            zb[i, b] = _residual(cval[t], lib_idx[i], b, ulib, mode, rate[b], clip, base) - zbar[b]
+    q = np.zeros(BLOCK)
+    acc = np.empty(BLOCK)
+    for i in range(n):
+        acc[:] = 0.0
+        for e in range(wptr[i], wptr[i + 1]):
+            w, j = wdat[e], wind[e]
+            for b in range(BLOCK):
+                acc[b] += w * zb[j, b]
+        for b in range(BLOCK):
+            q[b] += zb[i, b] * acc[b]
+    for b in range(nb):
+        out[f0 + b, 0] = q[b]
 
 
 @njit(parallel=True, cache=True)

@@ -382,18 +382,19 @@ def _moran_sums(
     residualize: str | None,
 ) -> NDArrayA:
     """:func:`feature_sums` per feature (rows of ``vals``), on the values or their depth residuals."""
-    i64 = partial(np.asarray, dtype=np.int64)
+    ptr, ind = partial(np.asarray, dtype=np.int64), partial(np.asarray, dtype=np.int32)
     w = csr_matrix(g, dtype=np.float64)
     adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
-    det = csc_matrix(vals.T, dtype=np.float64)
+    det = csc_matrix(vals.T, dtype=np.float64, copy=True)  # copies: eliminate_zeros must not touch the input
     det.eliminate_zeros()  # nonzero pattern: the observed values, before any residuals
-    c = det if counts is None else csc_matrix(counts, dtype=np.float64)
-    mode = {None: 0, "log_total_counts": 1, "nb_pearson": 2}[residualize]
-    lc = np.log(lib) - np.log(lib).mean() if residualize == "log_total_counts" else np.zeros(0)
+    c = det if counts is None else csc_matrix(counts, dtype=np.float64, copy=True)
+    c.eliminate_zeros()
+    ulib, lib_idx, uw = np.unique(np.ones(1) if lib is None else lib, return_inverse=True, return_counts=True)
     out = np.empty((det.shape[1], 10))
     feature_sums(
-        i64(w.indptr), i64(w.indices), w.data, i64(adj.indptr), i64(adj.indices), i64(c.indptr), i64(c.indices), c.data,
-        i64(det.indptr), i64(det.indices), np.zeros(0) if lib is None else lib, lc, mode, out,
+        ptr(w.indptr), ind(w.indices), w.data, ptr(adj.indptr), ind(adj.indices), ptr(c.indptr), ind(c.indices), c.data,
+        ptr(det.indptr), ind(det.indices), ind(lib_idx), ulib, uw.astype(np.float64),
+        {None: 0, "log_total_counts": 1, "nb_pearson": 2}[residualize], out,
     )  # fmt: skip
     return out
 
