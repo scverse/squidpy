@@ -356,11 +356,11 @@ def depth_join_moments(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: f
     """
     n_u = ulib.shape[0]
     total = (ulib * uw).sum()
-    pu = np.empty((hi - lo, n_u))
-    near = np.zeros(hi - lo, np.int64)  # features that need the first centred term
-    n_near = 0
+    p = np.empty(n_u)
+    pb = np.zeros((n_u, BLOCK))  # features waiting for the first centred term; BLOCK of them share one pass over A
+    waiting = np.empty(BLOCK, np.int64)
+    n_wait = 0
     for f in range(lo, hi):
-        p = pu[f - lo]
         c = m[f] / total  # 1 - exp(-x) <= x: starts at or below the root of the concave f(c) = m, so Newton rises to it
         for _ in range(200):
             val = der = 0.0
@@ -390,27 +390,31 @@ def depth_join_moments(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: f
             t3 += tri_c[t] * p[tri_u[t, 0]] * p[tri_u[t, 1]] * p[tri_u[t, 2]]
         out[f, 0], out[f, 1], out[f, 2] = pairs / 2, -sq_far / 2, t3
         if pairs / 2 < 2:
-            near[n_near] = f - lo
-            n_near += 1
-    pb = np.empty((n_u, BLOCK))  # BLOCK features share one pass over A
+            pb[:, n_wait] = p
+            waiting[n_wait] = f
+            n_wait += 1
+        if n_wait == BLOCK or (f == hi - 1 and n_wait > 0):
+            _near_block(n, aptr, alib, lib_idx, pb, waiting, n_wait, out)
+            pb[:] = 0.0
+            n_wait = 0
+
+
+@njit(nogil=True, cache=True)
+def _near_block(n, aptr, alib, lib_idx, pb, waiting, n_wait, out):  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover
+    """Add sum_i pi_i (A pi)_i^2 / 2 for the waiting features (columns of ``pb``), in one pass over A."""
     s1 = np.empty(BLOCK)
-    for b0 in range(0, n_near, BLOCK):
-        nb = min(BLOCK, n_near - b0)
-        pb[:] = 0.0
-        for b in range(nb):
-            pb[:, b] = pu[near[b0 + b]]
-        sq_near = np.zeros(BLOCK)
-        for i in range(n):
-            s1[:] = 0.0
-            for e in range(aptr[i], aptr[i + 1]):
-                u = alib[e]
-                for b in range(BLOCK):
-                    s1[b] += pb[u, b]
-            u = lib_idx[i]
+    sq_near = np.zeros(BLOCK)
+    for i in range(n):
+        s1[:] = 0.0
+        for e in range(aptr[i], aptr[i + 1]):
+            u = alib[e]
             for b in range(BLOCK):
-                sq_near[b] += pb[u, b] * s1[b] * s1[b]
-        for b in range(nb):
-            out[lo + near[b0 + b], 1] += sq_near[b] / 2
+                s1[b] += pb[u, b]
+        u = lib_idx[i]
+        for b in range(BLOCK):
+            sq_near[b] += pb[u, b] * s1[b] * s1[b]
+    for b in range(n_wait):
+        out[waiting[b], 1] += sq_near[b] / 2
 
 
 def join_moments(sums: NDArrayA, m: NDArrayA, n: int) -> tuple[NDArrayA, NDArrayA, NDArrayA]:
