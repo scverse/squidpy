@@ -133,6 +133,24 @@ def get_element_data(
     xr.DataArray of the element data.
     """
     if hasattr(element_node, "keys"):  # multiscale
+        chosen = resolve_scale(element_node, scale, element_type, element_key, prefer=prefer)
+        data = element_node[chosen].image
+    else:  # single-scale
+        data = element_node.image if hasattr(element_node, "image") else element_node
+
+    return data
+
+
+def resolve_scale(
+    element_node: Any,
+    scale: str | Literal["auto"],
+    element_type: str = "element",
+    element_key: str = "",
+    *,
+    prefer: Literal["coarsest", "finest"] = "coarsest",
+) -> str:
+    """Name of the level :func:`get_element_data` reads; ``"scale0"`` for single-scale elements."""
+    if hasattr(element_node, "keys"):
         available = list(element_node.keys())
         if not available:
             raise ValueError(f"No scales for {element_type} {element_key!r}")
@@ -151,12 +169,8 @@ def get_element_data(
             logger.info(f"Using scale {chosen!r}")
         else:
             chosen = scale
-
-        data = element_node[chosen].image
-    else:  # single-scale
-        data = element_node.image if hasattr(element_node, "image") else element_node
-
-    return data
+        return chosen
+    return "scale0"
 
 
 def flatten_channels(
@@ -245,6 +259,17 @@ def get_mask_dask(sdata: SpatialData, *, mask_key: str, scale: str) -> da.Array:
     return arr
 
 
+def get_mask_dask_aligned(sdata: SpatialData, *, mask_key: str, target_hw: tuple[int, int]) -> da.Array:
+    """Mask at the label level closest to ``target_hw``, nearest-resized lazily to exactly ``target_hw``."""
+    arr = get_mask_dask(
+        sdata, mask_key=mask_key, scale=_choose_label_scale_for_image(sdata.labels[mask_key], target_hw)
+    )
+    h, w = target_hw
+    if arr.shape != (h, w):
+        arr = arr[np.arange(h) * arr.shape[0] // h][:, np.arange(w) * arr.shape[1] // w]
+    return arr
+
+
 def get_mask_materialized(sdata: SpatialData, *, mask_key: str, scale: str) -> np.ndarray:
     """Extract a 2D mask array from ``sdata.labels`` at the requested scale (materialized)."""
     arr = get_mask_dask(sdata, mask_key=mask_key, scale=scale)
@@ -320,6 +345,7 @@ def save_tile_grid_to_shapes(
     tg: TileGrid,
     shapes_key: str,
     copy_transforms_from_key: str | None = None,
+    to_scale0: tuple[float, float] = (1.0, 1.0),
 ) -> None:
     """Save a TileGrid to ``sdata.shapes`` as a GeoDataFrame.
 
@@ -334,10 +360,13 @@ def save_tile_grid_to_shapes(
     copy_transforms_from_key
         If given, copy the transformations from ``sdata.images[copy_transforms_from_key]``
         onto the new shapes element.
+    to_scale0
+        ``(y, x)`` factors from ``tg``'s pixels to ``scale0`` pixels, for a grid laid out on a coarser level.
+        Polygons and ``pixel_*`` bounds are saved in ``scale0`` pixels, the frame the image's transformations map.
     """
     tile_indices = tg.indices()
-    pixel_bounds = tg.bounds()
-    _, polys = tg.centroids_and_polygons()
+    pixel_bounds = np.rint(tg.bounds() * np.tile(to_scale0, 2)).astype(int)
+    polys = list(box(pixel_bounds[:, 1], pixel_bounds[:, 0], pixel_bounds[:, 3], pixel_bounds[:, 2]))
 
     tile_gdf = gpd.GeoDataFrame(
         {
@@ -355,6 +384,7 @@ def save_tile_grid_to_shapes(
 
     sdata.shapes[shapes_key] = ShapesModel.parse(tile_gdf)
     if copy_transforms_from_key is not None:
-        transformations = get_transformation(sdata.images[copy_transforms_from_key], get_all=True)
+        # Copy, so the grid doesn't share the image's transformations dict
+        transformations = dict(get_transformation(sdata.images[copy_transforms_from_key], get_all=True))
         set_transformation(sdata.shapes[shapes_key], transformations, set_all=True)
     logger.info(f"- Saved tile grid as 'sdata.shapes[\"{shapes_key}\"]'")
