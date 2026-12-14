@@ -9,13 +9,13 @@ import spatialdata as sd
 import xarray as xr
 from dask.base import is_dask_collection
 from dask_image.ndinterp import affine_transform as da_affine
+from numba import njit, prange
 from skimage import feature, future, measure
 from skimage.filters import gaussian, threshold_otsu
 from skimage.morphology import closing, disk, remove_small_holes
 from skimage.segmentation import felzenszwalb
 from skimage.util import img_as_float
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
 from spatialdata._logging import logger
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import get_transformation
@@ -688,6 +688,85 @@ def _segment_weka(
     return prior_mask
 
 
+# Rows per partial sum in `_logreg_terms`. Fixed chunks summed in order keep the fit independent of the thread count.
+_LOGREG_CHUNK = 4096
+
+
+@njit(parallel=True, cache=True)
+def _logreg_terms(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-chunk gradient and lower-triangle Hessian of the logistic loss; ``w[-1]`` is the intercept."""
+    n, d = X.shape
+    n_chunks = (n + _LOGREG_CHUNK - 1) // _LOGREG_CHUNK
+    g = np.zeros((n_chunks, d + 1))
+    h = np.zeros((n_chunks, d + 1, d + 1))
+    for c in prange(n_chunks):
+        for i in range(c * _LOGREG_CHUNK, min(n, (c + 1) * _LOGREG_CHUNK)):
+            z = w[d]
+            for j in range(d):
+                z += X[i, j] * w[j]
+            p = 1.0 / (1.0 + np.exp(-z))
+            r, s = p - y[i], p * (1.0 - p)
+            for j in range(d):
+                g[c, j] += r * X[i, j]
+                h[c, d, j] += s * X[i, j]
+                for k in range(j + 1):
+                    h[c, j, k] += s * X[i, j] * X[i, k]
+            g[c, d] += r
+            h[c, d, d] += s
+    return g, h
+
+
+@njit(cache=True, nogil=True)
+def _cho_solve(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Solve ``a @ x = b`` for symmetric positive definite ``a``, reading only its lower triangle."""
+    n = b.size
+    L = np.zeros_like(a)
+    for j in range(n):
+        L[j, j] = np.sqrt(a[j, j] - np.sum(L[j, :j] ** 2))
+        for i in range(j + 1, n):
+            L[i, j] = (a[i, j] - np.sum(L[i, :j] * L[j, :j])) / L[j, j]
+    x = b.copy()
+    for i in range(n):
+        x[i] = (x[i] - np.sum(L[i, :i] * x[:i])) / L[i, i]
+    for i in range(n - 1, -1, -1):
+        x[i] = (x[i] - np.sum(L[i + 1 :, i] * x[i + 1 :])) / L[i, i]
+    return x
+
+
+@njit(cache=True)
+def _fit_logreg(X: np.ndarray, y: np.ndarray, max_iter: int = 100, tol: float = 1e-10) -> np.ndarray:
+    """Logistic regression with sklearn's default L2 penalty (``C=1``, intercept unpenalized), by Newton's method.
+
+    Returns the weights with the intercept last.
+    """
+    d = X.shape[1]
+    w = np.zeros(d + 1)
+    for _ in range(max_iter):
+        g_chunks, h_chunks = _logreg_terms(X, y, w)
+        g, h = g_chunks.sum(axis=0), h_chunks.sum(axis=0)
+        for j in range(d):
+            g[j] += w[j]
+            h[j, j] += 1.0
+        step = _cho_solve(h, g)
+        w -= step
+        if np.abs(step).max() < tol:
+            break
+    return w
+
+
+@njit(parallel=True, cache=True)
+def _p_above(feats: np.ndarray, idx: np.ndarray, w: np.ndarray, threshold: float) -> np.ndarray:
+    """Whether the logistic probability of each row ``feats[idx]`` reaches ``threshold``."""
+    d = w.size - 1
+    out = np.empty(idx.size, dtype=np.bool_)
+    for i in prange(idx.size):
+        z = w[d]
+        for j in range(d):
+            z += feats[idx[i], j] * w[j]
+        out[i] = 1.0 / (1.0 + np.exp(-z)) >= threshold
+    return out
+
+
 def _refine_with_background_classifier(
     feats: np.ndarray,
     prior_mask: np.ndarray,
@@ -750,36 +829,17 @@ def _refine_with_background_classifier(
 
     # y=1 for background, y=0 for tissue
     X_train = np.vstack([X_bg, X_tissue])
-    y_train = np.concatenate(
-        [
-            np.ones(n_bg, dtype=np.int32),
-            np.zeros(n_tissue, dtype=np.int32),
-        ]
-    )
+    y_train = np.concatenate([np.ones(n_bg), np.zeros(n_tissue)])
 
-    # Standardize features for better optimizer behavior
+    # Standardize for the fit, then fold mean and std into the weights so prediction reads raw features
     mean = X_train.mean(axis=0)
-    std = X_train.std(axis=0)
-    std = np.maximum(std, 1e-6)
-
-    def _z(x: np.ndarray) -> np.ndarray:
-        return (x - mean) / std
-
-    X_train_z = _z(X_train)
-
-    # Simple logistic regression classifier
-    clf = LogisticRegression(
-        max_iter=10_000,
-        solver="lbfgs",
-    )
-    clf.fit(X_train_z, y_train)
-
-    # Predict p(background) only for inside-mask pixels
-    p_bg_tissue = clf.predict_proba(_z(feats_flat[idx_tissue]))[:, 1]
+    std = np.maximum(X_train.std(axis=0), 1e-6)
+    w = _fit_logreg((X_train - mean) / std, y_train)
+    w = np.append(w[:-1] / std, w[-1] - np.sum(w[:-1] * mean / std))
 
     refined_flat = prior_flat.copy()
     # Demote high-confidence background inside the prior mask
-    refined_flat[idx_tissue[p_bg_tissue >= bg_prob_threshold]] = False
+    refined_flat[idx_tissue[_p_above(feats_flat, idx_tissue, w, bg_prob_threshold)]] = False
 
     return refined_flat.reshape(H, W)
 

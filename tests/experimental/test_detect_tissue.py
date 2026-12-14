@@ -3,8 +3,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import spatialdata_plot as sdp
+from sklearn.linear_model import LogisticRegression
 
 import squidpy as sq
+from squidpy._utils import numba_threads
 from squidpy.types import FelzenszwalbParams, WekaParams
 from tests.conftest import PlotTester, PlotTesterMeta
 
@@ -194,3 +196,25 @@ def test_corner_mask_lights_only_its_corner(i, rows, cols) -> None:
     mask = _corner_mask((10, 10), tuple(j == i for j in range(4)), 0.2)
     assert mask[rows, cols].all()
     assert mask.sum() == 4
+
+
+def test_weka_mask_does_not_depend_on_thread_count(sdata_hne) -> None:
+    # rng is fixed on purpose: the default None draws a new seed per call, so masks are only comparable with a seed.
+    def run():
+        return sq.experimental.im.detect_tissue(
+            sdata_hne, image_key="hne", method="weka", method_params={"rng": 0}, inplace=False
+        )
+
+    with numba_threads(1):
+        one_thread = run()
+    np.testing.assert_array_equal(run(), one_thread)
+
+
+def test_fit_logreg_matches_sklearn() -> None:
+    from squidpy.experimental.im._detect_tissue import _fit_logreg
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(10_000, 5))
+    y = (X @ rng.normal(size=5) + rng.normal(size=10_000) > 0).astype(float)
+    ref = LogisticRegression(tol=1e-10, max_iter=10_000).fit(X, y)
+    np.testing.assert_allclose(_fit_logreg(X, y), np.append(ref.coef_[0], ref.intercept_), atol=1e-6)
