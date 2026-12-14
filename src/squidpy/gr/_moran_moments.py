@@ -150,21 +150,26 @@ def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArray
 def join_count_sf(joins: NDArrayA, m: NDArrayA, adj: sparse.csr_matrix, kmax: int = 128) -> NDArrayA:
     """P(J >= joins) for J, the number of neighbouring pairs among ``m`` observations placed at random on ``adj``.
 
-    J is approximated as a compound Poisson count of clumps: lone pairs, chains of three observations (2 pairs) and
-    triangles (3 pairs), each with its exact expected number under random placement; the mean of J is kept. A plain
-    Poisson count misses the triangles and underestimated P(J >= 3) up to 3x in permutation checks. Tails beyond
-    ``kmax`` pairs are bounded by P(J >= kmax), so the expected number of pairs should stay well below ``kmax``;
-    ``spatial_autocorr`` uses it only for features expected to have fewer than about one pair.
+    J is approximated as a compound Poisson count of clumps of 1, 2 and 3 pairs that matches the exact mean and
+    variance of J, with triangles at their exact expected count. In permutation checks a plain Poisson count
+    underestimated P(J >= 3) up to 3x when few pairs are expected (it misses the triangles), and clump counts taken
+    as independent overstated the variance once several pairs are expected. Tails beyond ``kmax`` pairs are bounded
+    by P(J >= kmax), so the expected number of pairs should stay well below ``kmax``.
     """
     n = adj.shape[0]
     deg = np.asarray(adj.sum(axis=1)).ravel()
+    edges = adj.nnz / 2
     triangles = adj.multiply(adj @ adj).sum() / 6
-    chains = (deg * (deg - 1) / 2).sum() - 3 * triangles  # 3-sets with exactly two pairs
+    adjacent = (deg * (deg - 1) / 2).sum()  # unordered pairs of edges that share an observation
     m = np.asarray(m, dtype=np.float64)
-    pick2, pick3 = m * (m - 1) / (n * (n - 1)), m * (m - 1) * (m - 2) / (n * (n - 1) * (n - 2))
-    rate3, rate2 = pick3 * triangles, pick3 * chains
-    rate1 = np.maximum(pick2 * adj.nnz / 2 - 2 * rate2 - 3 * rate3, 0)
-    rates = np.stack([rate1, rate2, rate3])  # clump sizes 1, 2, 3
+    pick = [np.prod([(m - i) / (n - i) for i in range(k)], axis=0) for k in (2, 3, 4)]  # all of k given obs are chosen
+    mean = edges * pick[0]
+    var = mean + 2 * adjacent * pick[1] + (edges * (edges - 1) - 2 * adjacent) * pick[2] - mean**2
+    rate3 = triangles * pick[1]
+    rate2 = np.maximum((var - mean - 6 * rate3) / 2, 0)  # clump of s pairs adds s to the mean and s^2 to the variance
+    rate3 = np.where(var - mean - 6 * rate3 < 0, np.maximum((var - mean) / 6, 0), rate3)
+    rate1 = np.maximum(mean - 2 * rate2 - 3 * rate3, 0)
+    rates = np.stack([rate1, rate2, rate3])
     pmf = np.zeros((kmax, m.size))
     pmf[0] = np.exp(-rates.sum(0))
     for j in range(1, kmax):  # Panjer recursion: j p_j = sum_s s rate_s p_(j - s)
