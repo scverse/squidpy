@@ -188,7 +188,7 @@ def spatial_autocorr(
           Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
           pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
-          reduces to this join count. It is used where at most 2 such pairs are expected at random; features below the
+          reduces to this join count. It is used where at most 20 such pairs are expected at random; features below the
           cut-offs with more, constant features and graphs with self-loops get NaN (`'test'` is `'none'`).
         - `'p_min'` - lower bound on the smallest join-count p-value the feature could reach with its class size.
         - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'pearson3'`. A feature that is not testable was
@@ -401,8 +401,8 @@ def _randomisation_columns(
     max_joins = np.minimum(minority * (minority - 1) / 2, np.floor(minority * adj.sum(axis=1).max() / 2))
     upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], np.tile(minority, 3), adj), 3)
     pj = np.where(score < expected, 1 - above_next, upper)  # either class clustering means positive autocorrelation
-    # within the range checked against exact placements (up to 2 expected pairs); beyond it the recursion is unreliable
-    join_count = ~pearson3 & (minority > 0) & np.isfinite(score) & (minority * (minority - 1) / 2 * pair_rate <= 2)
+    # within the range checked against exact placements (up to 20 expected pairs)
+    join_count = ~pearson3 & (minority > 0) & np.isfinite(score) & (minority * (minority - 1) / 2 * pair_rate <= 20)
     if two_tailed:
         pj, p_min = np.minimum(2 * pj, 1.0), np.minimum(2 * p_min, 1.0)
     out["p_min"] = np.where(join_count, p_min, np.nan)
