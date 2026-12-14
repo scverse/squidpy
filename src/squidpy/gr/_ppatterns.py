@@ -36,7 +36,7 @@ from squidpy._utils import (
     thread_map,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
-from squidpy.gr._moran_moments import graph_coefficients, pearson3_pval, randomisation_var_skew
+from squidpy.gr._moran_moments import graph_coefficients, pearson3_pval, randomisation_moments
 from squidpy.gr._utils import (
     _assert_categorical_obs,
     _assert_connectivity_key,
@@ -152,10 +152,11 @@ def spatial_autocorr(
     attr
         Which attribute of :class:`~anndata.AnnData` to access. See ``genes`` parameter for more information.
     residualize
-        Remove sequencing depth before computing Moran's I. Needs ``mode = 'moran'`` and ``attr = 'X'``.
+        Remove sequencing depth before computing Moran's I. Needs ``mode = 'moran'``, ``attr = 'X'`` and
+        ``use_raw = False``.
 
-            - `'log_total_counts'` - residuals of the log-normalised values after regressing out log total counts,
-              taken from ``counts_layer`` or :attr:`anndata.AnnData.obs` ``['total_counts']``.
+            - `'log_total_counts'` - residuals of the values in ``layer`` (log-normalised) after regressing out log
+              total counts, taken from ``counts_layer`` or :attr:`anndata.AnnData.obs` ``['total_counts']``.
             - `'nb_pearson'` - analytic negative binomial Pearson residuals of ``counts_layer``, with mean
               ``total_counts * gene share`` and overdispersion 100, clipped at ``sqrt(n_obs)`` (Lause et al. 2021).
     counts_layer
@@ -178,8 +179,8 @@ def spatial_autocorr(
         - `'var_rand'` - exact variance of `'I'` under randomisation.
         - `'skew_rand'` - exact skewness of `'I'` under randomisation.
         - `'pval_pearson3'` - p-value from a Pearson type III law with the exact randomisation mean, variance and
-          skewness, without permutations. It is NaN for features with fewer than 10 nonzero values, whose null
-          distribution is too lumpy for three moments.
+          skewness, without permutations. It is NaN where three moments don't describe the null: for features
+          whose effective number of observations ``(sum z^2)^2 / sum z^4`` is below 10, and on graphs with self-loops.
 
     If ``n_perms != None``, additionally returns the following columns:
 
@@ -241,10 +242,7 @@ def spatial_autocorr(
         residualize = normalize_choice(residualize, ("log_total_counts", "nb_pearson"), name="residualize")
         if mode != "moran" or attr != "X" or use_raw:
             raise ValueError("`residualize` needs `mode='moran'`, `attr='X'` and `use_raw=False`.")
-        vals, lib = _depth_input(adata, vals, index, residualize, counts_layer)
-    n_nonzero = np.asarray((vals != 0).sum(axis=1)).ravel()
-    if residualize is not None:
-        vals = _depth_residuals(vals, lib, residualize)
+        vals = _depth_residuals(adata, vals, genes=index, method=residualize, counts_layer=counts_layer, layer=layer)
 
     params = {"mode": mode, "transformation": transformation, "two_tailed": two_tailed}
 
@@ -288,16 +286,7 @@ def spatial_autocorr(
     with np.errstate(divide="ignore"):
         pval_results = _p_value_calc(score, score_perms, g, params)
     if mode == "moran":
-        var_rand, skew_rand = _randomisation_moments(g, vals)
-        p3 = pearson3_pval(score, params["expected"], var_rand, skew_rand, two_tailed)
-        sparse_features = n_nonzero < _MIN_NONZERO_PEARSON3
-        if sparse_features.any():
-            logg.warning(
-                f"{int(sparse_features.sum())} features have fewer than {_MIN_NONZERO_PEARSON3} nonzero values; "
-                "their `pval_pearson3` is NaN"
-            )
-        p3[sparse_features] = np.nan
-        pval_results |= {"var_rand": var_rand, "skew_rand": skew_rand, "pval_pearson3": p3}
+        pval_results |= _pearson3_columns(g, vals, score, params["expected"], two_tailed)
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
     df = pd.DataFrame(data_dict, index=index)
@@ -306,7 +295,8 @@ def spatial_autocorr(
         for pv in filter(lambda x: "pval" in x, df.columns):
             ok = df[pv].notna().to_numpy()
             pvals_adj = np.full(len(df), np.nan)
-            pvals_adj[ok] = multipletests(df[pv].to_numpy()[ok], alpha=0.05, method=corr_method)[1]
+            if ok.any():
+                pvals_adj[ok] = multipletests(df[pv].to_numpy()[ok], alpha=0.05, method=corr_method)[1]
             df[f"{pv}_{corr_method}"] = pvals_adj
 
     df.sort_values(by=params["stat"], ascending=params["ascending"], inplace=True)
@@ -320,52 +310,61 @@ def spatial_autocorr(
     _save_data(adata, attr="uns", key=mode_str + stat_str, data=df, time=start)
 
 
-# Below this many nonzero values the randomisation null of Moran's I is too lumpy for a three-moment fit: with 4 to 5
-# nonzero spots the Pearson III p was up to 19x too small at 1e-6, with 7 it held to 1e-7 (10^7 permutations, 2026-12-13).
-_MIN_NONZERO_PEARSON3 = 10
-_NB_THETA = 100.0
+# Below this effective number of observations the three-moment fit underestimated tail p-values in permutation checks.
+_MIN_EFFECTIVE_N = 10
 
 
-def _depth_input(
-    adata: AnnData, vals: NDArrayA | spmatrix, genes: Sequence[Any], method: str, counts_layer: str | None
-) -> tuple[NDArrayA | spmatrix, NDArrayA]:
-    """Values to residualise (features x obs) and the library size of each observation."""
+def _depth_residuals(
+    adata: AnnData,
+    vals: NDArrayA | spmatrix,
+    *,
+    genes: Sequence[Any],
+    method: str,
+    counts_layer: str | None,
+    layer: str | None,
+) -> NDArrayA:
+    """Depth residuals as a dense ``features x obs`` array."""
     if counts_layer is not None:
         assert_key_in_adata(adata, counts_layer, attr="layers")
         lib = np.asarray(adata.layers[counts_layer].sum(axis=1), dtype=np.float64).ravel()
-        if method == "nb_pearson":
-            vals = adata[:, genes].layers[counts_layer].T
     elif method == "log_total_counts" and "total_counts" in adata.obs:
         lib = adata.obs["total_counts"].to_numpy(dtype=np.float64)
     else:
         raise ValueError(f"`residualize={method!r}` needs `counts_layer`.")
-    if (lib <= 0).any():
-        raise ValueError("Remove observations with zero total counts before residualising.")
-    return vals, lib
-
-
-def _depth_residuals(vals: NDArrayA | spmatrix, lib: NDArrayA, method: str) -> NDArrayA:
-    """Depth residuals as a dense ``features x obs`` array."""
-    x = vals.toarray() if issparse(vals) else np.asarray(vals)
-    x = x.astype(np.float64)
+    if not (np.isfinite(lib) & (lib > 0)).all():
+        raise ValueError("Total counts must be positive and finite; remove empty observations first.")
+    if method == "nb_pearson":
+        if layer is not None:
+            raise ValueError("`residualize='nb_pearson'` reads `counts_layer`; don't pass `layer`.")
+        vals = adata[:, genes].layers[counts_layer].T
+    x = (vals.toarray() if issparse(vals) else np.asarray(vals)).astype(np.float64)
     if method == "log_total_counts":
         lc = np.log(lib) - np.log(lib).mean()
         x -= x.mean(axis=1, keepdims=True)
         return x - np.outer(x @ lc / (lc @ lc), lc)
     mu = np.outer(x.sum(axis=1) / lib.sum(), lib)
     clip = np.sqrt(x.shape[1])
-    return np.clip((x - mu) / np.sqrt(mu + mu * mu / _NB_THETA), -clip, clip)
+    return np.clip((x - mu) / np.sqrt(mu + mu * mu / 100.0), -clip, clip)  # theta 100 (Lause et al. 2021)
 
 
-def _randomisation_moments(g: spmatrix, vals: NDArrayA | spmatrix, chunk: int = 1024) -> tuple[NDArrayA, NDArrayA]:
-    """Exact randomisation variance and skewness of Moran's I per feature (rows of ``vals``), densifying one chunk at a time."""
-    coef, s0 = graph_coefficients(g), float(g.sum())
-    var, skew = np.empty(vals.shape[0]), np.empty(vals.shape[0])
-    for a in range(0, vals.shape[0], chunk):
-        block = vals[a : a + chunk]
-        block = block.toarray() if issparse(block) else np.asarray(block)
-        var[a : a + chunk], skew[a : a + chunk] = randomisation_var_skew(block.T.astype(np.float64), coef, s0)
-    return var, skew
+def _pearson3_columns(
+    g: spmatrix, vals: NDArrayA | spmatrix, score: NDArrayA, expected: float, two_tailed: bool
+) -> dict[str, NDArrayA]:
+    """``var_rand``, ``skew_rand`` and ``pval_pearson3`` for the features in the rows of ``vals``."""
+    if g.diagonal().any():
+        logg.warning("The graph has self-loops; `var_rand`, `skew_rand` and `pval_pearson3` are NaN")
+        nan = np.full(vals.shape[0], np.nan)
+        return {"var_rand": nan, "skew_rand": nan, "pval_pearson3": nan}
+    _, var, skew, n_eff = randomisation_moments(vals.T, graph_coefficients(g), float(g.sum()))
+    p = pearson3_pval(score, expected, var, skew, two_tailed)
+    lumpy = ~(n_eff >= _MIN_EFFECTIVE_N)
+    if lumpy.any():
+        logg.warning(
+            f"{int(lumpy.sum())} features have an effective number of observations below {_MIN_EFFECTIVE_N}; "
+            "their `pval_pearson3` is NaN"
+        )
+    p[lumpy] = np.nan
+    return {"var_rand": var, "skew_rand": skew, "pval_pearson3": p}
 
 
 def _score_helper(

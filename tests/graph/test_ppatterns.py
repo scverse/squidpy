@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import warnings
+from itertools import permutations
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 from anndata import AnnData
 from pandas.testing import assert_frame_equal
+from scipy import stats
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
-from squidpy.gr._moran_moments import graph_coefficients, randomisation_var_skew
+from squidpy.gr._moran_moments import graph_coefficients, pearson3_pval, randomisation_moments
 from squidpy.gr._ppatterns import _find_min_max, _occur_count
 
 MORAN_K = "moranI"
@@ -175,10 +178,6 @@ def test_spatial_autocorr_attr(dummy_adata: AnnData, attr: Literal["X", "obs", "
 
 def test_randomisation_moments_match_enumeration() -> None:
     """Exact mean, variance and skewness of Moran's I equal those over all permutations of 7 observations."""
-    import itertools
-
-    import scipy.sparse as sp
-
     rng = np.random.default_rng(0)
     n = 7
     w = sp.random(n, n, density=0.5, random_state=1, format="csr")
@@ -188,38 +187,43 @@ def test_randomisation_moments_match_enumeration() -> None:
     z = np.column_stack([rng.normal(size=n), [0, 0, 0, 0, 0, 3.0, 1.0], rng.poisson(0.7, n).astype(float)])
     zc = z - z.mean(0)
     scores = np.array(
-        [
-            n / w.sum() * (zc[list(p)] * (w @ zc[list(p)])).sum(0) / (zc * zc).sum(0)
-            for p in itertools.permutations(range(n))
-        ]
+        [n / w.sum() * (zc[list(p)] * (w @ zc[list(p)])).sum(0) / (zc * zc).sum(0) for p in permutations(range(n))]
     )
-    var, skew = randomisation_var_skew(z, graph_coefficients(w), w.sum())
-    np.testing.assert_allclose(scores.mean(0), -1 / (n - 1))
-    np.testing.assert_allclose(var, scores.var(0))
-    centred = scores - scores.mean(0)
-    np.testing.assert_allclose(skew, (centred**3).mean(0) / scores.var(0) ** 1.5)
+    coef = graph_coefficients(w)
+    for x in (z, sp.csc_matrix(z)):
+        mean, var, skew, _ = randomisation_moments(x, coef, w.sum())
+        np.testing.assert_allclose(mean, scores.mean(0), rtol=1e-10)
+        np.testing.assert_allclose(var, scores.var(0), rtol=1e-10)
+        np.testing.assert_allclose(skew, stats.skew(scores), rtol=1e-10)
+
+
+def test_pearson3_pval_uses_the_gamma_on_the_skewed_side() -> None:
+    """Below the mean of a right-skewed null the gamma tail is cut off; the normal tail is used there."""
+    p = pearson3_pval(np.array([-2.0, 2.0]), 0.0, np.ones(2), np.full(2, 3.0), two_tailed=False)
+    np.testing.assert_allclose(p[0], stats.norm.sf(2))
+    np.testing.assert_allclose(p[1], stats.gamma.sf(2 * np.sqrt(4 / 9) + 4 / 9, 4 / 9))
 
 
 def test_spatial_autocorr_pearson3(dummy_adata: AnnData) -> None:
-    """The Pearson III p-value is NaN only for features with fewer than 10 nonzero values."""
+    """The Pearson III p-value is NaN for lumpy features and on graphs with self-loops, and a lone lumpy gene works."""
     dummy_adata.X[:195, 0] = 0  # 5 nonzero values
     df = spatial_autocorr(dummy_adata, mode="moran", copy=True)
     assert np.isnan(df.loc["0", "pval_pearson3"])
-    rest = df.drop(index="0")
-    assert rest["pval_pearson3"].between(0, 1).all()
-    assert (rest["var_rand"] > 0).all()
+    assert df.drop(index="0")["pval_pearson3"].between(0, 1).all()
+    assert np.isnan(spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True)["pval_pearson3_fdr_bh"]).all()
+    dummy_adata.obsp[Key.obsp.spatial_conn()].setdiag(1)
+    assert spatial_autocorr(dummy_adata, mode="moran", copy=True)["pval_pearson3"].isna().all()
 
 
 @pytest.mark.parametrize("residualize", ["log_total_counts", "nb_pearson"])
 def test_spatial_autocorr_residualize_removes_depth(dummy_adata: AnnData, residualize: str) -> None:
-    """A gene that only follows a spatially smooth library size is spatial before depth removal and not after."""
+    """Genes that only follow a spatially smooth library size are spatial before depth removal and not after."""
     rng = np.random.default_rng(0)
-    xy = dummy_adata.obsm[Key.obsm.spatial]
-    lib = np.round(200 + 2 * xy[:, 0]).astype(float)  # library size grows along x
-    counts = rng.poisson(np.outer(lib, np.full(dummy_adata.n_vars, 1 / dummy_adata.n_vars)) * 20).astype(float)
+    lib = 200 + 2 * dummy_adata.obsm[Key.obsm.spatial][:, 0]  # library size grows along x
+    counts = rng.poisson(np.outer(lib, np.full(dummy_adata.n_vars, 20 / dummy_adata.n_vars))).astype(float)
     dummy_adata.layers["counts"] = counts
-    dummy_adata.X = np.log1p(counts / counts.sum(1, keepdims=True) * 1e4)
-    plain = spatial_autocorr(dummy_adata, mode="moran", copy=True, layer="counts")
+    dummy_adata.X = np.log1p(counts)
+    plain = spatial_autocorr(dummy_adata, mode="moran", copy=True)
     adjusted = spatial_autocorr(dummy_adata, mode="moran", copy=True, residualize=residualize, counts_layer="counts")
     assert plain["I"].median() > 0.3
     assert abs(adjusted["I"].median()) < 0.05
