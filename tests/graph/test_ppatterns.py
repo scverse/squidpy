@@ -14,7 +14,7 @@ from scipy import stats
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
-from squidpy.gr._moran_moments import graph_coefficients, moments_from_power_sums, pearson3_pval
+from squidpy.gr._moran_moments import graph_coefficients, join_count_sf, moments_from_power_sums, pearson3_pval
 from squidpy.gr._ppatterns import _find_min_max, _moran_sums, _occur_count
 
 MORAN_K = "moranI"
@@ -208,6 +208,26 @@ def test_pearson3_pval_tails() -> None:
     np.testing.assert_allclose(p, stats.gamma.sf(np.array([-2.0, 2.0]) * np.sqrt(k) + k, k))
     p2 = pearson3_pval(np.array([-2.0, 2.0]), 0.0, np.ones(2), np.full(2, 3.0), two_tailed=True)
     np.testing.assert_allclose(p2, [2 * stats.norm.sf(2), 2 * stats.gamma.sf(2 * np.sqrt(k) + k, k)])
+    # negative skew: the upper tail is the gamma's bounded side, so normal (the gamma gives 0 beyond z = 2 / |skew|)
+    np.testing.assert_allclose(
+        pearson3_pval(np.array([4.0]), 0.0, np.ones(1), np.full(1, -0.5), False), stats.norm.sf(4)
+    )
+
+
+def test_join_count_sf_tiny_tail() -> None:
+    """Tails far below 1e-16 stay positive (Poisson with mean 0.01: P(J >= 8) = 0.01^8 / 8! e^-0.01 to first order)."""
+    p = join_count_sf(np.array([8]), np.array([0.01]), np.zeros(1), np.zeros(1))
+    np.testing.assert_allclose(p, stats.poisson.sf(7, 0.01), rtol=1e-6)
+
+
+def test_spatial_autocorr_degenerate_inputs(dummy_adata: AnnData) -> None:
+    """Non-integer constants and graphs of fewer than 6 observations get NaN, not noise or an error."""
+    dummy_adata.X[:, 0] = 0.1
+    df = spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True)
+    assert df[["I", "pval_rand", "skew_rand"]].isna().all(axis=None)
+    small = dummy_adata[:5].copy()
+    small.obsp[Key.obsp.spatial_conn()] = sp.csr_matrix(np.roll(np.eye(5), 1, axis=1) + np.roll(np.eye(5), -1, axis=1))
+    assert spatial_autocorr(small, mode="moran", copy=True)["pval_rand"].isna().all()
 
 
 def test_spatial_autocorr_sparse_features(dummy_adata: AnnData) -> None:

@@ -399,8 +399,10 @@ def _moran_sums(
     wt = csr_matrix(w.T)
     adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
     det = csc_matrix(vals.T, dtype=np.float64, copy=True)  # copies: eliminate_zeros must not touch the input
+    det.sum_duplicates()
     det.eliminate_zeros()  # nonzero pattern: the observed values, before any residuals
     c = det if counts is None else csc_matrix(counts, dtype=np.float64, copy=True)
+    c.sum_duplicates()
     c.eliminate_zeros()
     ulib, lib_idx, uw = _lib_index(lib, w.shape[0])
     e = lib_pairs(w, lib_idx, len(ulib))
@@ -429,6 +431,9 @@ def _randomisation_columns(
     n_feat, n = len(score), g.shape[0]
     out = {k: np.full(n_feat, np.nan) for k in ("var_rand", "skew_rand", "n_eff", "n_pairs", "pval_rand", "p_min")}
     out["test"] = np.full(n_feat, "none", dtype=object)
+    if n < 6:  # the third moment needs 6 distinct observations
+        out["testable"] = np.zeros(n_feat, dtype=bool)
+        return out
     if g.diagonal().any():
         logg.warning("The graph has self-loops; `var_rand`, `skew_rand` and `pval_rand` are NaN")
         out["testable"] = np.zeros(n_feat, dtype=bool)

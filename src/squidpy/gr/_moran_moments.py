@@ -139,11 +139,9 @@ def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArray
     """
     z = (score - expected) / np.sqrt(var)
     shape = 4.0 / np.maximum(np.abs(skew), 0.01) ** 2
-    x = np.sign(skew) * z * np.sqrt(shape) + shape  # standardised gamma variate, oriented along the skew
     normal = np.abs(skew) < 0.01
-    upper = np.where(normal, stats.norm.sf(z), np.where(skew > 0, stats.gamma.sf(x, shape), stats.gamma.cdf(x, shape)))
-    if not two_tailed:
-        return upper
+    if not two_tailed:  # the upper tail is the gamma's long side only for positive skew
+        return np.where(normal | (skew < 0), stats.norm.sf(z), stats.gamma.sf(z * np.sqrt(shape) + shape, shape))
     gamma_side = (z * skew > 0) & ~normal
     p = np.where(gamma_side, stats.gamma.sf(np.abs(z) * np.sqrt(shape) + shape, shape), stats.norm.sf(np.abs(z)))
     return np.minimum(2 * p, 1.0)
@@ -247,8 +245,13 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
     delta = np.zeros(n)  # delta at the current feature's nonzeros, else 0 (reset after each feature)
     mark = np.zeros(n, np.bool_)
     beta = np.empty(n_u)
+    zeros = uw.copy()  # observations per library size where the current feature is 0
     for f in range(lo, hi):
         c0, c1 = cptr[f], cptr[f + 1]
+        if mode != 2 and c1 - c0 == n and cval[c0:c1].min() == cval[c0:c1].max():  # constant: no residual left
+            out[f, :7] = np.nan
+            _joins(f, aptr, aind, dptr, dind, mark, out)
+            continue
         tot = slope = 0.0
         for t in range(c0, c1):
             tot += cval[t]
@@ -279,12 +282,16 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
         mean /= n
         for u in range(n_u):
             beta[u] -= mean
-        sums = np.zeros(6)
+        for t in range(c0, c1):
+            zeros[lib_idx[cind[t]]] -= 1
+        sums = np.zeros(6)  # zero class per library size plus the nonzeros, each centred: no cancellation
         for u in range(n_u):
             dk = 1.0
             for k in range(6):
                 dk *= beta[u]
-                sums[k] += uw[u] * dk
+                sums[k] += zeros[u] * dk
+        for t in range(c0, c1):
+            zeros[lib_idx[cind[t]]] += 1
         q = 0.0
         for u in range(n_u):
             acc = 0.0
@@ -294,11 +301,10 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
         for t in range(c0, c1):
             i = cind[t]
             b, dl = beta[lib_idx[i]], delta[i]
-            dk = ek = 1.0
+            dk = 1.0
             for k in range(6):
                 dk *= b + dl
-                ek *= b
-                sums[k] += dk - ek
+                sums[k] += dk
             acc = 0.0
             for e in range(wptr[i], wptr[i + 1]):
                 acc += wdat[e] * (beta[wlib[e]] + delta[wind[e]])
@@ -307,19 +313,25 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
             q += dl * acc
         for t in range(c0, c1):
             delta[cind[t]] = 0.0
-        joins = degsum = 0.0
-        for t in range(dptr[f], dptr[f + 1]):
-            mark[dind[t]] = True
-        for t in range(dptr[f], dptr[f + 1]):
-            i = dind[t]
-            degsum += aptr[i + 1] - aptr[i]
-            for e in range(aptr[i], aptr[i + 1]):
-                joins += mark[aind[e]]
-        for t in range(dptr[f], dptr[f + 1]):
-            mark[dind[t]] = False
         out[f, 0] = q
         out[f, 1:7] = sums
-        out[f, 7], out[f, 8], out[f, 9] = dptr[f + 1] - dptr[f], joins / 2, degsum
+        _joins(f, aptr, aind, dptr, dind, mark, out)
+
+
+@njit(nogil=True, cache=True)
+def _joins(f, aptr, aind, dptr, dind, mark, out):  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover
+    """Nonzero count, pairs in A among the nonzero observations and the sum of their A-degrees, into ``out[f, 7:]``."""
+    joins = degsum = 0.0
+    for t in range(dptr[f], dptr[f + 1]):
+        mark[dind[t]] = True
+    for t in range(dptr[f], dptr[f + 1]):
+        i = dind[t]
+        degsum += aptr[i + 1] - aptr[i]
+        for e in range(aptr[i], aptr[i + 1]):
+            joins += mark[aind[e]]
+    for t in range(dptr[f], dptr[f + 1]):
+        mark[dind[t]] = False
+    out[f, 7], out[f, 8], out[f, 9] = dptr[f + 1] - dptr[f], joins / 2, degsum
 
 
 BLOCK = 8
@@ -447,5 +459,6 @@ def join_count_sf(joins: NDArrayA, mean: NDArrayA, chains: NDArrayA, tri: NDArra
     for j in range(1, kmax):  # Panjer recursion: j p_j = sum_s s rate_s p_(j - s)
         pmf[j] = sum(s * rates[s - 1] * pmf[j - s] for s in (1, 2, 3) if j >= s) / j
     k = np.clip(np.asarray(joins, dtype=np.int64), 0, kmax - 1)
-    below = np.cumsum(pmf, axis=0) - pmf  # P(J < j)
-    return np.clip(1 - below[k, np.arange(np.size(mean))], 0.0, 1.0)
+    tail = np.cumsum(pmf[::-1], axis=0)[::-1]  # summed upward: no 1 - cumsum cancellation for tiny tails
+    beyond = np.maximum(1 - pmf.sum(0), 0)  # mass at kmax and above
+    return np.clip(tail[k, np.arange(np.size(mean))] + beyond, 0.0, 1.0)
