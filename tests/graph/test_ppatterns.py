@@ -207,13 +207,15 @@ def test_pearson3_pval_uses_the_gamma_on_the_skewed_side() -> None:
 
 
 def test_spatial_autocorr_sparse_features(dummy_adata: AnnData) -> None:
-    """Sparse features get the join-count p-value, dense ones Pearson III, and a lone sparse feature works."""
-    dummy_adata.X[:195, 0] = 0  # 5 nonzero values
+    """Sparse 0/1 features get the join-count p-value on their smaller class, dense ones Pearson III."""
+    dummy_adata.X[:, :2] = 1.0
+    dummy_adata.X[:195, 0] = 0  # 5 ones
+    dummy_adata.X[:5, 1] = 0  # 5 zeros
     df = spatial_autocorr(dummy_adata, mode="moran", copy=True)
-    assert df.loc["0", "test"] == "join_count"
-    assert (df.drop(index="0")["test"] == "pearson3").all()
+    assert (df.loc[["0", "1"], "test"] == "join_count").all()
+    assert (df.drop(index=["0", "1"])["test"] == "pearson3").all()
     assert df["pval_rand"].between(0, 1).all()
-    assert df.loc["0", "p_min"] > 0
+    np.testing.assert_allclose(df.loc["0", "p_min"], df.loc["1", "p_min"])  # same class size, same graph
     assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True)["pval_rand_fdr_bh"].notna().all()
 
 

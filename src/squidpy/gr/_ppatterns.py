@@ -178,19 +178,20 @@ def spatial_autocorr(
 
         - `'var_rand'` - exact variance of `'I'` under randomisation.
         - `'skew_rand'` - exact skewness of `'I'` under randomisation.
-        - `'n_eff'` - effective number of observations, ``(sum z^2)^2 / sum z^4``; the number of nonzero values for a
-          0/1 feature.
+        - `'n_eff'` - effective number of observations, ``(sum z^2)^2 / sum z^4``; for a 0/1 feature, about the size of
+          its smaller class.
         - `'n_pairs'` - expected number of neighbouring pairs among ``n_eff`` observations placed at random. It says
           how far the null distribution of `'I'` is from smooth: below 0.25 it is mostly a point mass at "no
           neighbouring pairs".
         - `'pval_rand'` - p-value without permutations. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
           `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness.
-          Sparser features (`'join_count'`) get the tail of the number of neighbouring pairs among their nonzero
-          observations (compound Poisson over lone pairs, chains and triangles), the black-black join count that `'I'` reduces to in that regime. It is NaN for dense
-          features below the cut-offs and on graphs with self-loops (`'test'` is `'none'`).
-        - `'p_min'` - smallest join-count p-value the feature could reach with its number of nonzero observations.
-        - `'testable'` - whether ``p_min <= 0.05``. A feature that is not testable was observed too rarely to be
-          called spatial on this graph at any arrangement.
+          Sparser features that are close to 0/1 (``n_eff`` at least half the size of the smaller of the nonzero and
+          zero classes; `'join_count'`) get the tail of the number of neighbouring pairs within that class (compound
+          Poisson over lone pairs, chains and triangles), the join count that `'I'` reduces to in that regime. Other
+          features below the cut-offs, constant features and graphs with self-loops get NaN (`'test'` is `'none'`).
+        - `'p_min'` - lower bound on the smallest join-count p-value the feature could reach with its class size.
+        - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'pearson3'`. A feature that is not testable was
+          observed too rarely to be called spatial on this graph at any arrangement.
 
     If ``n_perms != None``, additionally returns the following columns:
 
@@ -360,7 +361,9 @@ def _depth_residuals(
         return x - np.outer(x @ lc / (lc @ lc), lc)
     mu = np.outer(x.sum(axis=1) / lib.sum(), lib)
     clip = np.sqrt(x.shape[1])
-    return np.clip((x - mu) / np.sqrt(mu + mu * mu / 100.0), -clip, clip)  # theta 100 (Lause et al. 2021)
+    with np.errstate(divide="ignore", invalid="ignore"):  # genes without counts get residual 0
+        z = np.nan_to_num((x - mu) / np.sqrt(mu + mu * mu / 100.0))  # theta 100 (Lause et al. 2021)
+    return np.clip(z, -clip, clip)
 
 
 def _randomisation_columns(
@@ -387,16 +390,21 @@ def _randomisation_columns(
     pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
     p3 = pearson3_pval(score, expected, out["var_rand"], out["skew_rand"], two_tailed)
 
+    # Join count within the minority class (nonzero or zero observations), for features close to 0/1 there
     d = csr_matrix(detected, dtype=np.float64)
     m = np.asarray(d.sum(axis=1)).ravel()
+    minority = np.minimum(m, n - m)
     joins = np.asarray((d @ adj).multiply(d).sum(axis=1)).ravel() / 2
-    max_joins = np.minimum(m * (m - 1) / 2, np.floor(m * adj.sum(axis=1).max() / 2))
-    pj, p_min = np.split(join_count_sf(np.r_[joins, max_joins], np.r_[m, m], adj), 2)
-    out["p_min"] = np.where(m < n, p_min, np.nan)  # no join count for features without zeros
-    join_count = ~pearson3 & (m < n)
-    out["pval_rand"] = np.where(
-        pearson3, p3, np.where(join_count, np.minimum(2 * pj, 1.0) if two_tailed else pj, np.nan)
-    )
+    # pairs among zeros = all pairs - pairs touching a nonzero observation
+    joins = np.where(m > n / 2, adj.nnz / 2 - np.asarray(d @ adj.sum(axis=1)).ravel() + joins, joins)
+    max_joins = np.minimum(minority * (minority - 1) / 2, np.floor(minority * adj.sum(axis=1).max() / 2))
+    upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], np.tile(minority, 3), adj), 3)
+    pj = np.where(score < expected, 1 - above_next, upper)  # either class clustering means positive autocorrelation
+    join_count = ~pearson3 & (minority > 0) & np.isfinite(score) & (out["n_eff"] >= minority / 2)
+    if two_tailed:
+        pj, p_min = np.minimum(2 * pj, 1.0), np.minimum(2 * p_min, 1.0)
+    out["p_min"] = np.where(join_count, p_min, np.nan)
+    out["pval_rand"] = np.where(pearson3, p3, np.where(join_count, pj, np.nan))
     out["test"][pearson3], out["test"][join_count] = "pearson3", "join_count"
     out["testable"] = pearson3 | (out["p_min"] <= 0.05)
     return out

@@ -147,13 +147,14 @@ def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArray
     return np.minimum(2 * p, 1.0) if two_tailed else p
 
 
-def join_count_sf(joins: NDArrayA, m: NDArrayA, adj: sparse.csr_matrix, kmax: int = 64) -> NDArrayA:
+def join_count_sf(joins: NDArrayA, m: NDArrayA, adj: sparse.csr_matrix, kmax: int = 128) -> NDArrayA:
     """P(J >= joins) for J, the number of neighbouring pairs among ``m`` observations placed at random on ``adj``.
 
     J is approximated as a compound Poisson count of clumps: lone pairs, chains of three observations (2 pairs) and
     triangles (3 pairs), each with its exact expected number under random placement; the mean of J is kept. A plain
     Poisson count misses the triangles and underestimated P(J >= 3) up to 3x in permutation checks. Tails beyond
-    ``kmax`` pairs are bounded by P(J >= kmax).
+    ``kmax`` pairs are bounded by P(J >= kmax), so the expected number of pairs should stay well below ``kmax``;
+    ``spatial_autocorr`` uses it only for features expected to have fewer than about one pair.
     """
     n = adj.shape[0]
     deg = np.asarray(adj.sum(axis=1)).ravel()
