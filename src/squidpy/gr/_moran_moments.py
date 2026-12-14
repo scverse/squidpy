@@ -143,17 +143,21 @@ def randomisation_moments(
 
 
 def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, two_tailed: bool) -> NDArrayA:
-    """Tail probability of ``score`` on its side of ``expected``, from a Pearson type III (gamma) law with the given
-    mean, variance and skewness.
+    """P(I >= score) under a Pearson type III (gamma) law with the given mean, variance and skewness.
 
-    The gamma law is used on the side the skew points to. Its other tail is bounded, so that side, and features with
+    With ``two_tailed``, twice the smaller tail. The gamma's short tail is bounded, so that side, and features with
     absolute skewness below 0.01, get the normal tail.
     """
     z = (score - expected) / np.sqrt(var)
     shape = 4.0 / np.maximum(np.abs(skew), 0.01) ** 2
-    gamma_side = (z * skew > 0) & (np.abs(skew) >= 0.01)
+    x = np.sign(skew) * z * np.sqrt(shape) + shape  # standardised gamma variate, oriented along the skew
+    normal = np.abs(skew) < 0.01
+    upper = np.where(normal, stats.norm.sf(z), np.where(skew > 0, stats.gamma.sf(x, shape), stats.gamma.cdf(x, shape)))
+    if not two_tailed:
+        return upper
+    gamma_side = (z * skew > 0) & ~normal
     p = np.where(gamma_side, stats.gamma.sf(np.abs(z) * np.sqrt(shape) + shape, shape), stats.norm.sf(np.abs(z)))
-    return np.minimum(2 * p, 1.0) if two_tailed else p
+    return np.minimum(2 * p, 1.0)
 
 
 @njit(cache=True)

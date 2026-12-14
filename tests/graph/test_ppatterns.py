@@ -199,11 +199,13 @@ def test_randomisation_moments_match_enumeration() -> None:
         np.testing.assert_allclose(skew, stats.skew(scores), rtol=1e-10)
 
 
-def test_pearson3_pval_uses_the_gamma_on_the_skewed_side() -> None:
-    """Below the mean of a right-skewed null the gamma tail is cut off; the normal tail is used there."""
+def test_pearson3_pval_tails() -> None:
+    """One-tailed is P(I >= score) from the gamma; two-tailed doubles the smaller tail, normal on the bounded side."""
+    k = 4 / 9  # skewness 3
     p = pearson3_pval(np.array([-2.0, 2.0]), 0.0, np.ones(2), np.full(2, 3.0), two_tailed=False)
-    np.testing.assert_allclose(p[0], stats.norm.sf(2))
-    np.testing.assert_allclose(p[1], stats.gamma.sf(2 * np.sqrt(4 / 9) + 4 / 9, 4 / 9))
+    np.testing.assert_allclose(p, stats.gamma.sf(np.array([-2.0, 2.0]) * np.sqrt(k) + k, k))
+    p2 = pearson3_pval(np.array([-2.0, 2.0]), 0.0, np.ones(2), np.full(2, 3.0), two_tailed=True)
+    np.testing.assert_allclose(p2, [2 * stats.norm.sf(2), 2 * stats.gamma.sf(2 * np.sqrt(k) + k, k)])
 
 
 def test_spatial_autocorr_sparse_features(dummy_adata: AnnData) -> None:

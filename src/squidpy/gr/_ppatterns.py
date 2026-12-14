@@ -191,7 +191,9 @@ def spatial_autocorr(
         - `'n_pairs'` - expected number of neighbouring pairs among ``n_eff`` observations placed at random. It says
           how far the null distribution of `'I'` is from smooth: below 0.25 it is mostly a point mass at "no
           neighbouring pairs".
-        - `'pval_rand'` - p-value without permutations. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
+        - `'pval_rand'` - p-value without permutations, for positive autocorrelation (``P(I >= observed)``) or, with
+          ``two_tailed``, for either direction. Unlike `'pval_norm'`, the one-tailed value does not switch to the lower
+          tail when `'I'` is below its expectation. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
           `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness.
           Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
@@ -424,10 +426,11 @@ def _randomisation_columns(
         mean[c], chains[c], tri3[c] = join_moments(pi, minority[c], adj, tri)
     moments = (np.tile(v, 3) for v in (mean, chains, tri3))
     upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *moments), 3)
-    pj = np.where(score < expected, 1 - above_next, upper)  # either class clustering means positive autocorrelation
+    # either class clustering means positive autocorrelation; two-tailed takes twice the smaller tail
+    pj = np.minimum(2 * np.minimum(upper, 1 - above_next), 1.0) if two_tailed else upper
     join_count = np.isin(np.arange(n_feat), cand) & (mean <= 20)  # range checked against exact placements
     if two_tailed:
-        pj, p_min = np.minimum(2 * pj, 1.0), np.minimum(2 * p_min, 1.0)
+        p_min = np.minimum(2 * p_min, 1.0)
     out["p_min"] = np.where(join_count, p_min, np.nan)
     out["pval_rand"] = np.where(pearson3, p3, np.where(join_count, pj, np.nan))
     out["test"][pearson3], out["test"][join_count] = "pearson3", "join_count"
