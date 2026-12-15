@@ -43,7 +43,7 @@ dynamic = [
 ]
 dependencies = [
   "aiohttp>=3.8.1",
-  "anndata>=0.9",
+  "anndata>=0.13",                      # anndata.acc accessors for scanpy 1.13 use=/out=
   "cp-measure>=0.4.2",
   "cycler>=0.11",
   "dask[array,distributed]>=2021.2",    # distributed is the only scheduler that forks for GIL-bound featurization
@@ -64,7 +64,8 @@ dependencies = [
   "pillow>=8",
   "pooch>=1.6",
   "pyyaml>=6",
-  "scanpy>=1.12.5",                     # 1.12.5 supports pynndescent 0.7
+  "scanpy>=1.13.1",                     # scanpy.io.read_10x_*; 1.13.1 caps settings.n_jobs at the CPU count
+  "scanpy-v1-plotting>=1.0.1",
   "scikit-image>=0.26",
   # due to https://github.com/scikit-image/scikit-image/issues/6850 breaks rescale ufunc
   "scikit-learn>=0.24",

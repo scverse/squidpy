@@ -3,9 +3,9 @@ from __future__ import annotations
 from typing import Any, Literal, Protocol, Self, runtime_checkable
 
 import anndata as ad
-import numba
 import pandas as pd
 import scanpy as sc
+from anndata.acc import A
 from fast_array_utils.types import HasArrayNamespace as Array
 from sklearn.base import BaseEstimator, ClusterMixin
 
@@ -60,17 +60,7 @@ class LeidenClusterer(ClusterMixin, BaseEstimator):
         """Partition *X*, leaving the labels in ``labels_``."""
         shell = ad.AnnData(X=X, obs=pd.DataFrame(index=[str(i) for i in range(X.shape[0])]))
         # no dimensionality reduction, matching the original implementation
-        # pynndescent>=0.7 hands scanpy's ``settings.n_jobs`` (default 4) to ``numba.set_num_threads``,
-        # which raises on machines with fewer numba threads (e.g. 2-3 core laptops, CI runners).
-        # scanpy#4548 fixes this upstream. Remove this cap and its test in test_niche.py once squidpy requires
-        # the first scanpy release after 1.13.0.
-        n_jobs = sc.settings.n_jobs
-        if n_jobs > numba.config.NUMBA_NUM_THREADS:
-            sc.settings.n_jobs = numba.config.NUMBA_NUM_THREADS
-        try:
-            sc.pp.neighbors(shell, n_neighbors=self.n_neighbors, use_rep="X")
-        finally:
-            sc.settings.n_jobs = n_jobs
+        sc.pp.neighbors(shell, n_neighbors=self.n_neighbors, use=A.X)
 
         # Default to the igraph backend so niche labels are reproducible across versions;
         # leidenalg is deprecated in scanpy and unstable on small graphs. See
@@ -84,7 +74,7 @@ class LeidenClusterer(ClusterMixin, BaseEstimator):
         sc.tl.leiden(
             shell,
             resolution=self.resolution,
-            key_added="niche",
+            out=A.obs["niche"],
             random_state=self.random_state,
             **kwargs,
         )

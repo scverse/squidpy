@@ -34,6 +34,7 @@ extensions = [
     "IPython.sphinxext.ipython_console_highlighting",
 ]
 intersphinx_mapping = intersphinx() | dict(  # noqa: C408
+    scanpy_v1_plotting=("https://scanpy-v1-plotting.readthedocs.io/en/stable", None),
     statsmodels=("https://www.statsmodels.org/stable", None),
     cycler=("https://matplotlib.org/cycler", None),
     seaborn=("https://seaborn.pydata.org", None),
