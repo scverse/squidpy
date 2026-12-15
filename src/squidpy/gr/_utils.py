@@ -9,10 +9,11 @@ from typing import Any
 import numpy as np
 from anndata import AnnData
 from anndata.utils import make_index_unique
+from fast_array_utils.types import CSBase
 from pandas import CategoricalDtype, Series
 from pandas.api.types import infer_dtype
 from scanpy import logging as logg
-from scipy.sparse import csc_matrix, csr_matrix, spmatrix
+from scipy.sparse import csc_matrix, csr_matrix, issparse, spmatrix
 from spatialdata import SpatialData
 
 from squidpy._compat import ArrayView, SparseCSCView, SparseCSRView
@@ -66,6 +67,21 @@ def _assert_connectivity_key(adata: AnnData, *, key: str) -> None:
             f"Spatial connectivity key `{key}` not found in `adata.obsp`. "
             f"Please run `squidpy.gr.spatial_neighbors(..., key_added={key_added!r})` first."
         )
+
+
+def _as_canonical_csr(adj: Any, *, key: str) -> CSBase:
+    """Coerce a connectivity graph to canonical CSR without stored zeros, copying before mutating."""
+    if not issparse(adj):
+        raise TypeError(f"Expected `adata.obsp[{key!r}]` to be a sparse matrix, found `{type(adj).__name__}`.")
+    # CSC has `indices`/`indptr` too, but column-wise: without this the counts come out transposed
+    adj = adj.tocsr()
+    # The kernels count every stored entry as an edge, so drop stored zeros and merge duplicates.
+    # Copy first: `tocsr()` returns the caller's own matrix when it is already CSR.
+    if not adj.has_canonical_format or (adj.data == 0).any():
+        adj = adj.copy()
+        adj.sum_duplicates()
+        adj.eliminate_zeros()
+    return adj
 
 
 def _assert_spatial_basis(adata: AnnData, *, key: str) -> None:
