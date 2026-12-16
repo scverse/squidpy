@@ -11,6 +11,7 @@ import pandas as pd
 from anndata import AnnData
 from fast_array_utils import stats as fau_stats
 from fast_array_utils.conv import to_dense
+from fast_array_utils.conv.scipy import sparse_indicator
 from fast_array_utils.types import CSBase
 from fast_array_utils.types import HasArrayNamespace as Array
 from numba import get_num_threads, njit, prange
@@ -1005,18 +1006,6 @@ def _power_adjacencies(adj: CSBase, max_hop: int) -> list[CSBase]:
     return adjacencies
 
 
-def _onehot(labels: pd.Series) -> csr_matrix:
-    """Indicator matrix of ``labels``, one column per category."""
-    # TODO: move to fast-array-utils; scanpy keeps its own private copy as `get._aggregated.sparse_indicator`
-    cat = labels.astype("category")
-    codes = cat.cat.codes.to_numpy()
-    keep = codes >= 0
-    return csr_matrix(
-        (np.ones(keep.sum(), dtype=np.float64), (np.flatnonzero(keep), codes[keep])),
-        shape=(len(codes), len(cat.cat.categories)),
-    )
-
-
 def _aggregate_over(
     adj: CSBase,
     features: Array | CSBase,
@@ -1106,7 +1095,7 @@ def nhood_aggregate(
     has_value = None
     if groups is not None:
         assert_key_in_adata(adata, groups, attr="obs")
-        features = _onehot(adata.obs[groups])
+        features = csr_matrix(sparse_indicator(adata.obs[groups].astype("category").array))
         # an observation with no category is not a neighbor either, so it leaves every denominator
         has_value = adata.obs[groups].notna().to_numpy()
     elif use_rep is not None:
