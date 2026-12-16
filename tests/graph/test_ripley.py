@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
 
@@ -118,3 +119,43 @@ def test_ripley_rng(adata_ripley: AnnData, mode: str):
     # regression: simulations must not all be identical to each other
     # (previously every simulation reused the same seed and produced the same point pattern)
     assert not np.allclose(sims1, sims1[:, [0]])
+
+
+def test_ripley_L_csr_is_identity():
+    """Under complete spatial randomness L(d) ~ d for every cluster and for the simulations, whatever their size."""
+    rng = np.random.default_rng(0)
+    n = 2000
+    adata = AnnData(np.zeros((n, 1)), obsm={"spatial": rng.uniform(0, 1000, size=(n, 2))})
+    adata.obs[CLUSTER_KEY] = pd.Categorical(rng.choice(["a", "b"], size=n, p=[0.8, 0.2]))
+
+    res = ripley(
+        adata,
+        cluster_key=CLUSTER_KEY,
+        mode="L",
+        n_simulations=10,
+        n_observations=500,
+        max_dist=100,
+        n_steps=5,
+        copy=True,
+        rng=0,
+    )
+    bins = res["bins"]
+    obs = res["L_stat"].pivot(index="bins", columns=CLUSTER_KEY, values="stats").to_numpy()
+    sims = res["sims_stat"].pivot(index="bins", columns="simulations", values="stats").to_numpy()
+
+    # no edge correction, so L(d) is slightly below d near the border of the region
+    np.testing.assert_allclose(obs[1:] / bins[1:, None], 1, atol=0.1)
+    np.testing.assert_allclose(sims[1:].mean(axis=1) / bins[1:], 1, atol=0.1)
+
+
+@pytest.mark.parametrize("mode", ["F", "G", "L"])
+def test_ripley_pvalues_monte_carlo_bounds(adata_ripley: AnnData, mode: str):
+    """The observed pattern counts as one of the `n_simulations + 1` patterns, so no p-value is below 1 / (n + 1)."""
+    n_simulations = 9
+    res = ripley(adata_ripley, cluster_key=CLUSTER_KEY, mode=mode, n_simulations=n_simulations, copy=True, rng=0)
+    pvalues = res["pvalues"]
+
+    assert pvalues.min() >= 1 / (n_simulations + 1)
+    assert pvalues.max() <= 1
+    # at distance 0 the observed and every simulated statistic are 0, i.e. all tied
+    np.testing.assert_array_equal(pvalues[:, 0], 1)
