@@ -1,0 +1,60 @@
+# squidpy
+
+> Spatial single-cell analysis in Python, part of scverse. Full documentation: https://squidpy.scverse.org/en/stable/
+
+Most `sq.gr` functions need a spatial graph from `sq.gr.spatial_neighbors` first, and write their results to `adata.uns` or `adata.obsp`. Most have a plot of the same name in `sq.pl`, e.g. `sq.pl.nhood_enrichment`.
+
+Install: `pip install squidpy`.
+
+## What you can do
+
+- Analyse 10x Xenium data from raw output to spatial statistics: [Analyze Xenium data](https://scverse.org/squidpy/tutorials/tutorial_xenium.md)
+- Analyse NanoString CosMx data: [Analyze Nanostring data](https://scverse.org/squidpy/tutorials/tutorial_nanostring.md)
+- Analyse Vizgen MERSCOPE (MERFISH) data: [Analyze Vizgen data](https://scverse.org/squidpy/tutorials/tutorial_vizgen.md)
+- Analyse imaging mass cytometry or other multiplexed protein imaging: [Analyze Imaging Mass Cytometry data](https://scverse.org/squidpy/tutorials/tutorial_imc.md)
+- Build the spatial neighbor graph for spots or single cells: [Building spatial neighbors graph](https://scverse.org/squidpy/examples/graph/compute_spatial_neighbors.md)
+- Test which cell types are neighbors more often than expected by chance: [Neighbors enrichment analysis](https://scverse.org/squidpy/examples/graph/compute_nhood_enrichment.md)
+- Measure how co-localization of cell types changes with distance: [Compute co-occurrence probability](https://scverse.org/squidpy/examples/graph/compute_co_occurrence.md)
+- Test whether a cell type is clustered or dispersed: [Compute Ripley's statistics](https://scverse.org/squidpy/examples/graph/compute_ripley.md)
+- Find spatially variable genes: [Compute Moran's I score](https://scverse.org/squidpy/examples/graph/compute_moran.md). The Sepal score is an alternative (`sq.gr.sepal`)
+- Run ligand-receptor analysis between clusters: [Receptor-ligand analysis](https://scverse.org/squidpy/examples/graph/compute_ligrec.md)
+- Plot clusters or genes in tissue coordinates: [Plot scatter plot in spatial coordinates](https://scverse.org/squidpy/examples/plotting/plot_scatter.md)
+- Model expression as a function of distance to a structure, e.g. a tumor border: [Calculate distances to a user-defined anchor point](https://scverse.org/squidpy/examples/tools/compute_var_by_distance.md)
+
+## Pitfalls
+
+- `sq.gr.spatial_neighbors` picks `coord_type="grid"` whenever `adata.uns` has a spatial entry (as for Visium). For single-cell platforms whose reader also stores images there, pass `coord_type="generic"` explicitly.
+- Cluster keys passed as `cluster_key` must be categorical in `adata.obs`; convert with `adata.obs[key] = adata.obs[key].astype("category")`.
+
+## Tutorials
+
+- [Analyze 4i data](https://scverse.org/squidpy/tutorials/tutorial_fouri.md): Spatial analysis of single-cell 4i (iterative indirect immunofluorescence imaging) data from `sq.datasets.four_i()`. Builds a spatial neighbors graph and computes neighborhood enrichment, the cluster interaction matrix and Moran's I with `sq.gr.nhood_enrichment`, `sq.gr.interaction_matrix` and `sq.gr.spatial_autocorr`.
+- [Analyze Imaging Mass Cytometry data](https://scverse.org/squidpy/tutorials/tutorial_imc.md): Spatial analysis of Imaging Mass Cytometry data of breast cancer (Jackson et al. 2020) from `sq.datasets.imc()`. Covers the spatial neighbors graph, centrality scores, the interaction matrix, neighborhood enrichment and co-occurrence across distances, with the matching `sq.pl` plots.
+- [Analyze Merfish data](https://scverse.org/squidpy/tutorials/tutorial_merfish.md): Spatial analysis of 3D MERFISH data of the mouse hypothalamic preoptic region (Moffitt et al. 2018) from `sq.datasets.merfish()`. Builds a spatial neighbors graph on 3D coordinates, computes neighborhood enrichment and Moran's I, and compares spatially variable genes with Scanpy marker genes.
+- [Analyze Nanostring data](https://scverse.org/squidpy/tutorials/tutorial_nanostring.md): End-to-end analysis of a NanoString CosMx FFPE lung cancer dataset read with `sq.read.nanostring`: QC, normalization and Leiden clustering with Scanpy, then segmentation-mask plots with `sq.pl.spatial_segment`. Computes neighborhood enrichment, co-occurrence, centrality scores, Ripley's statistics and Moran's I.
+- [Analyze seqFISH data](https://scverse.org/squidpy/tutorials/tutorial_seqfish.md): Spatial analysis of seqFISH data of mouse organogenesis (Lohoff et al. 2020) from `sq.datasets.seqfish()`. Computes co-occurrence across distances, neighborhood enrichment and a ligand-receptor analysis with `sq.gr.ligrec`.
+- [Analyze Slide-seqV2 data](https://scverse.org/squidpy/tutorials/tutorial_slideseqv2.md): Spatial analysis of Slide-seqV2 data (Stickels et al. 2020) from `sq.datasets.slideseqv2()`. Computes neighborhood enrichment, Ripley's L, Moran's I for spatially variable genes and a ligand-receptor analysis with `sq.gr.ligrec`.
+- [Analyze Vizgen data](https://scverse.org/squidpy/tutorials/tutorial_vizgen.md): End-to-end analysis of the Vizgen MERFISH mouse brain receptor map read with `sq.read.vizgen`: QC, normalization and Leiden clustering with Scanpy. Computes centrality scores, co-occurrence, neighborhood enrichment, Ripley's statistics and Moran's I on the spatial graph.
+- [Vizgen Mouse Liver Squidpy Vignette](https://scverse.org/squidpy/tutorials/tutorial_vizgen_mouse_liver.md): Analysis of a Vizgen MERFISH mouse liver slice (347 genes, over 300,000 cells) read with `sq.read.vizgen`: QC, clustering with Scanpy and cell type assignment from marker gene sets. Then computes neighborhood enrichment, centrality scores and Moran's I.
+- [Analyze Xenium data](https://scverse.org/squidpy/tutorials/tutorial_xenium.md): End-to-end analysis of a 10x Xenium human lung cancer dataset read with spatialdata-io: QC, normalization and Leiden clustering with Scanpy, then centrality scores, co-occurrence, neighborhood enrichment and Moran's I. Ends with interactive viewing in napari-spatialdata.
+
+## Examples
+
+- [Compute centrality scores](https://scverse.org/squidpy/examples/graph/compute_centrality_scores.md): Computes closeness centrality, degree centrality and the clustering coefficient per cell type on a spatial graph with `sq.gr.centrality_scores`, and plots them with `sq.pl.centrality_scores`.
+- [Compute co-occurrence probability](https://scverse.org/squidpy/examples/graph/compute_co_occurrence.md): Computes the co-occurrence probability of cell type pairs across increasing distances with `sq.gr.co_occurrence`, and plots it with `sq.pl.co_occurrence`.
+- [Compute interaction matrix](https://scverse.org/squidpy/examples/graph/compute_interaction_matrix.md): Counts the spatial graph edges shared between each pair of cell types with `sq.gr.interaction_matrix`, and plots the matrix with `sq.pl.interaction_matrix`.
+- [Receptor-ligand analysis](https://scverse.org/squidpy/examples/graph/compute_ligrec.md): Runs a permutation-based ligand-receptor analysis between clusters (a fast reimplementation of CellPhoneDB that uses Omnipath interactions) with `sq.gr.ligrec`, and plots significant pairs with `sq.pl.ligrec`.
+- [Compute Moran's I score](https://scverse.org/squidpy/examples/graph/compute_moran.md): Finds spatially variable genes with Moran's I global spatial autocorrelation via `sq.gr.spatial_autocorr`, and plots the top genes in tissue coordinates.
+- [Neighbors enrichment analysis](https://scverse.org/squidpy/examples/graph/compute_nhood_enrichment.md): Tests whether cell types are neighbors more or less often than expected by chance, with permutation z-scores from `sq.gr.nhood_enrichment`, and plots them with `sq.pl.nhood_enrichment`.
+- [Compute Ripley's statistics](https://scverse.org/squidpy/examples/graph/compute_ripley.md): Computes Ripley's L to test whether cell types are clustered, dispersed or random at increasing distances with `sq.gr.ripley`, and plots it with `sq.pl.ripley`.
+- [Compute Sepal score](https://scverse.org/squidpy/examples/graph/compute_sepal.md): Finds spatially variable genes with the Sepal score, which simulates diffusion on the spatial graph, via `sq.gr.sepal`.
+- [Building spatial neighbors graph](https://scverse.org/squidpy/examples/graph/compute_spatial_neighbors.md): Builds a spatial neighbors graph with `sq.gr.spatial_neighbors` for grid data (Visium spots) and for generic coordinates (single cells), using k nearest neighbors, a radius or a Delaunay triangulation. Most other `sq.gr` functions need this graph first.
+- [Plot features in adata.obsm](https://scverse.org/squidpy/examples/plotting/compute_extract.md): Plots the columns of a matrix in `adata.obsm` (e.g. deconvolution results) in tissue coordinates, using `sq.pl.extract` together with `sq.pl.spatial_scatter`.
+- [Plot scatter plot in spatial coordinates](https://scverse.org/squidpy/examples/plotting/plot_scatter.md): Plots cluster labels and gene expression in tissue coordinates with `sq.pl.spatial_scatter`, including cropping, a scale bar, several libraries in one object and drawing the spatial graph edges via `connectivity_key`.
+- [Plot segmentation masks](https://scverse.org/squidpy/examples/plotting/plot_segment.md): Plots segmentation masks colored by annotations or gene expression with `sq.pl.spatial_segment`, for a dataset with several libraries (MIBI-TOF).
+- [Calculate distances to a user-defined anchor point](https://scverse.org/squidpy/examples/tools/compute_var_by_distance.md): Computes each cell's distance to an anchor cell type (e.g. epithelial cells) per library with `sq.tl.var_by_distance`, and plots a gene or protein as a function of that distance with `sq.pl.var_by_distance`.
+- [Analyse your spatial data using sliding windows](https://scverse.org/squidpy/examples/tools/sliding_windows.md): Splits cells into adjacent, optionally overlapping, square windows per library with `sq.tl.sliding_window`, e.g. to compute statistics per tissue region.
+
+## Reference
+
+- [API reference](https://squidpy.scverse.org/en/stable/api.html): signatures and docstrings of every public function.
