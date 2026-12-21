@@ -333,6 +333,7 @@ def ligrec(
     label_ranges = {k: label_ranges[k] for k in sorted(label_ranges.keys())}
 
     pvals = pvals[label_ranges.keys()]
+    significant = None if alpha is None else (pvals <= alpha).to_numpy()
     pvals = -np.log10(pvals + min(1e-3, alpha if alpha is not None else 1e-3)).fillna(0)
 
     pvals.columns = map(_SEP.join, pvals.columns.to_flat_index())
@@ -363,6 +364,8 @@ def ligrec(
             adata = adata[row_order, :][:, col_order]
             pvals = pvals.iloc[row_order, :].iloc[:, col_order]
             means = means.iloc[row_order, :].iloc[:, col_order]
+            if significant is not None:
+                significant = significant[row_order, :][:, col_order]
         elif dendrogram is not None:
             adata.uns["dendrogram"] = get_dendrogram(adata)
     except IndexError:
@@ -385,6 +388,7 @@ def ligrec(
             adata=adata,
             var_names=adata.var_names,
             groupby="groups",
+            categories_order=list(adata.obs_names),  # sorted by name otherwise
             dot_color_df=means,
             dot_size_df=pvals,
             title=title,
@@ -421,8 +425,8 @@ def ligrec(
         else:
             dp.ax_dict["mainplot_ax"].set_xticklabels(labs)
 
-    if alpha is not None:
-        yy, xx = np.where((pvals.values + alpha) >= -np.log10(alpha))
+    if significant is not None:
+        yy, xx = np.nonzero(significant)
         if len(xx) and len(yy):
             # for dendrogram='both', they are already re-ordered
             mapper = (
@@ -431,7 +435,9 @@ def ligrec(
                 else np.arange(len(pvals))
             )
             logg.info(f"Found `{len(yy)}` significant interactions at level `{alpha}`")
-            ss = 0.33 * (adata.X[yy, xx] * (dp.largest_dot - dp.smallest_dot) + dp.smallest_dot)
+            # a third of the area of the dot underneath, see `DotPlot._dotplot`
+            frac = (np.clip(pvals.values[yy, xx], dp.dot_min, dp.dot_max) - dp.dot_min) / (dp.dot_max - dp.dot_min)
+            ss = 0.33 * (frac**dp.size_exponent * (dp.largest_dot - dp.smallest_dot) + dp.smallest_dot)
 
             # must be after ss = ..., cc = ...
             yy = np.array([mapper[y] for y in yy])

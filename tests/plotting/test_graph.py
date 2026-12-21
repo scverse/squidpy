@@ -163,6 +163,30 @@ class TestLigrec(PlotTester, metaclass=PlotTesterMeta):
         with pytest.raises(ValueError, match=r"After removing rows with only NaN interactions, none remain."):
             pl.ligrec({"means": empty, "pvalues": empty, "metadata": empty}, remove_empty_interactions=True)
 
+    @pytest.mark.parametrize("dendrogram", [None, "both", "interacting_molecules"])
+    @pytest.mark.parametrize(
+        "pvalues",
+        [
+            [[0.0, 0.054, 0.5], [0.3, 0.9, 0.05], [0.06, 0.02, 0.7]],
+            [[0.0, 0.01, 0.02], [0.03, 0.0, 0.05], [0.01, 0.04, 0.0]],
+        ],
+    )
+    def test_tori_match_pvalues(self, pvalues: list[list[float]], dendrogram: str | None):
+        # the rows are not sorted by name
+        index = pd.MultiIndex.from_tuples([("C", "R"), ("A", "R"), ("B", "R")], names=["source", "target"])
+        columns = pd.MultiIndex.from_tuples([("S", "x"), ("S", "y"), ("S", "z")], names=["cluster_1", "cluster_2"])
+        pvals = pd.DataFrame(pvalues, index=index, columns=columns)
+
+        pl.ligrec({"pvalues": pvals, "means": pvals + 1}, alpha=0.05, dendrogram=dendrogram)
+
+        ax = next(ax for ax in plt.gcf().axes if any("|" in t.get_text() for t in ax.get_yticklabels()))
+        rows = [t.get_text()[0] for t in ax.get_yticklabels()]
+        cols = [t.get_text()[-1] for t in ax.get_xticklabels()]
+        tori = ax.collections[-1]
+        assert tori.get_sizes().min() > 0
+        marked = {(rows[int(y)], cols[int(x)]) for x, y in tori.get_offsets()}
+        assert marked == {(r[0], c[1]) for r in index for c in columns if pvals.loc[r, c] <= 0.05}
+
     def test_plot_source_clusters(self, ligrec_result: Mapping[str, pd.DataFrame]):
         src_cls = ligrec_result["pvalues"].columns.get_level_values(0)[0]
         pl.ligrec(ligrec_result, source_groups=src_cls)
