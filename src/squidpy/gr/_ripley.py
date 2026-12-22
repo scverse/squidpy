@@ -212,7 +212,7 @@ def _reshape_res(results: NDArrayA, columns: NDArrayA | list[str], index: NDArra
 
 def _f_g_function(distances: NDArrayA, support: NDArrayA) -> tuple[NDArrayA, NDArrayA]:
     counts, bins = np.histogram(distances, bins=support)
-    fracs = np.cumsum(counts) / counts.sum()
+    fracs = np.cumsum(counts) / distances.size
     return bins, np.concatenate((np.zeros((1,), dtype=float), fracs))
 
 

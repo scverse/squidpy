@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
+from scipy.spatial import cKDTree
 
 from squidpy.gr import ripley
 
@@ -12,6 +14,20 @@ CLUSTER_KEY = "leiden"
 def test_ripley_L_unsupported_metric_raises(adata_ripley: AnnData):
     with pytest.raises(ValueError, match="Unsupported metric"):
         ripley(adata_ripley, cluster_key=CLUSTER_KEY, mode="L", metric="cosine")
+
+
+def test_ripley_G_max_dist_below_largest_distance():
+    coords = np.random.default_rng(0).uniform(0, 100, size=(300, 2))
+    clusters = pd.Categorical(["a"] * 100 + ["b"] * 200)
+    adata = AnnData(np.zeros((300, 1)), obs={"cluster": clusters}, obsm={"spatial": coords})
+
+    res = ripley(adata, cluster_key="cluster", mode="G", n_neigh=1, n_simulations=2, max_dist=5, n_steps=6, copy=True)
+
+    distances, _ = cKDTree(coords[:100]).query(coords[100:])
+    expected = (distances[:, None] <= res["bins"]).mean(axis=0)
+    assert expected[-1] < 1
+    stats = res["G_stat"]
+    np.testing.assert_allclose(stats.loc[stats["cluster"] == "a", "stats"], expected)
 
 
 @pytest.mark.parametrize("mode", ["F", "G", "L"])
