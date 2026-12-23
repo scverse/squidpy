@@ -126,7 +126,7 @@ docs = [
   "ipython",
   "ipywidgets>=8",
   "nbsphinx>=0.8.1",
-  "scverse-doc[full]>=0.5.1",         # `release-notes` directive with Markdown notes
+  "scverse-doc[full]>=0.7",           # links re-exported classes to their documented names
   "scverse-misc[sphinx]>=0.1.2,<0.2",
   "sphinx>=5.3",
   "sphinx-autodoc-annotation",
