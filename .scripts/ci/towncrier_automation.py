@@ -11,7 +11,6 @@ import subprocess
 from typing import TYPE_CHECKING
 
 from packaging.version import Version
-from vcs_versioning import PyProjectData, infer_version_string
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -29,10 +28,16 @@ def infer_version() -> str:
 
     Unlike the version hatch-vcs gives builds (e.g. `1.9.0.dev46+g…`), this is stable (e.g. `1.9.0`).
     """
+    # not at the top: pytest’s `--doctest-modules` imports this module in the test env, which lacks it
+    from vcs_versioning import PyProjectData, infer_version_string
+
     version = infer_version_string(
         "squidpy",
         PyProjectData.from_file(),
-        {"version_scheme": "semver-pep440-release-branch", "local_scheme": "no-local-version"},
+        dict(
+            version_scheme="semver-pep440-release-branch",
+            local_scheme="no-local-version",
+        ),
     )
     # this is what `python -m vcs_versioning --strip-dev` does
     return version.partition(".dev")[0]
@@ -80,9 +85,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
 
     # Run towncrier
-    subprocess.run(["towncrier", "build", f"--version={args.version}", "--yes"], check=True)
+    subprocess.run(
+        ["towncrier", "build", f"--version={args.version}", "--yes"], check=True
+    )
     # Apply the hooks’ fixes like autofix.ci would. No `check`: prek fails when it changes files
-    subprocess.run(["prek", "run", f"--files=docs/release-notes/{args.version}.md"], check=False)
+    subprocess.run(
+        ["prek", "run", f"--files=docs/release-notes/{args.version}.md"], check=False
+    )
 
     # Check if we are on the main branch to know if we need to backport
     base_branch = subprocess.run(
@@ -102,7 +111,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     # push
     if not args.dry_run:
-        subprocess.run(["git", "push", "--set-upstream", "origin", branch_name], check=True)
+        subprocess.run(
+            ["git", "push", "--set-upstream", "origin", branch_name], check=True
+        )
     else:
         print("Dry run, not pushing")
 
@@ -124,7 +135,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     # Enable auto-merge
     if not args.dry_run:
-        subprocess.run(["gh", "pr", "merge", branch_name, "--auto", "--squash"], check=True)
+        subprocess.run(
+            ["gh", "pr", "merge", branch_name, "--auto", "--squash"], check=True
+        )
     else:
         print("Dry run, not merging")
 

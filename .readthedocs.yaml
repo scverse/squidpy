@@ -7,7 +7,7 @@ build:
     nodejs: latest
   jobs:
     post_checkout:
-      # unshallow so the version can be derived from the tag
+      # unshallow so version can be derived from tag
       - git fetch --unshallow || true
     create_environment:
       - asdf plugin add uv

@@ -33,9 +33,7 @@ jobs:
           permission-workflows: write # to backport changes to .github/workflows
       # backport-action pushes using the persisted credentials, and no artifacts are uploaded
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
-        with:
-          fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+        with: { fetch-depth: 0, token: "${{ steps.app-token.outputs.token }}" }
       - name: Find newest release branch if wanted
         id: auto
         if: github.event.pull_request.base.ref == 'main'
@@ -71,6 +69,7 @@ jobs:
           git_committer_name: ${{ steps.bot.outputs.name }}
           git_committer_email: ${{ steps.bot.outputs.email }}
           target_branches: ${{ steps.auto.outputs.branch }}
+          # matched by the `*-*.*.x` exclusion in the “version branches” ruleset (which includes `*.*.x`)
           branch_name: auto-backport-${pull_number}-${target_branch}
           # keeps the conventional commit type first. release.yaml relies on the “(backport #” part
           pull_title: "${pull_title} (backport #${pull_number} to ${target_branch})"

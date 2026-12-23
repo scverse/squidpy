@@ -1,6 +1,6 @@
 name: Release
 
-# 1. Run this workflow manually on `main` or a release branch (e.g. `1.9.x`), optionally giving the version.
+# 1. Run this workflow manually on `main` or a release branch (e.g. `1.9.x`), giving the version.
 #    This opens an auto-merging PR that compiles the release notes.
 # 2. When that PR is merged, this workflow creates the tag and GitHub release,
 #    and publishes to PyPI. For `X.Y.0`, it also creates the `X.Y.x` branch.
@@ -36,9 +36,11 @@ jobs:
       # the script pushes using the persisted credentials, and no artifacts are uploaded
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
-          filter: blob:none
-          fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          {
+            filter: "blob:none",
+            fetch-depth: 0,
+            token: "${{ steps.app-token.outputs.token }}",
+          }
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
@@ -85,30 +87,23 @@ jobs:
             gh api "repos/$GH_REPO/git/refs" -f ref="refs/heads/${BASH_REMATCH[1]}.x" -f sha="$GITHUB_SHA"
           fi
 
-  # Use "trusted publishing", see https://docs.pypi.org/trusted-publishers/
   publish:
-    name: Upload release to PyPI
+    name: Publish to PyPI
     needs: release
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/squidpy
+    environment: pypi
     permissions:
-      id-token: write # IMPORTANT: this permission is mandatory for trusted publishing
+      id-token: write # to authenticate as Trusted Publisher to pypi.org
     steps:
-      # fetch-depth 0 also fetches the tag the `release` job just created, so hatch-vcs sees the release version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          filter: blob:none
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+          { filter: "blob:none", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
-      - name: Build package
-        run: uv build
-      - name: Check package
-        run: uvx twine check --strict dist/*
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      - run: uvx --from build pyproject-build --sdist --wheel .
+      - run: uvx twine check dist/*
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

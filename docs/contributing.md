@@ -229,46 +229,53 @@ This means that local testing via hatch and remote testing on CI tests against t
 
 ## Pull request titles and release notes
 
-PR titles follow [Conventional Commits][], e.g. `fix(gr): handle empty graphs in spatial_neighbors`.
-The squash-merged title is the commit message, and a CI check enforces the format.
-Mark breaking changes with `!`, e.g. `feat!: …`.
+PR titles follow [Conventional Commits][], e.g. `fix(gr): handle empty graphs in spatial_neighbors`,
+since the squash-merged title is the commit message. A CI check enforces the format.
 
-Every user-visible change needs a release note.
-Add one with `hatch run towncrier:create` (see towncrier’s [tutorial][towncrier tutorial]):
-when asked for the “Issue number”, enter the *PR number*.
-This creates `docs/release-notes/{pr}.{type}.md`, where the type matches the PR title’s
-(`feat`, `fix`, `perf`, `docs`, `chore`, `revert`, or `breaking` for titles with `!`).
-Write it for users: what changed and what they need to do, not how it was implemented.
-End it with ``{user}`your-github-handle` `` to credit yourself.
-The latest docs preview the notes of the next release.
-
-PRs of type `style`, `refactor`, `test`, `build`, `ci` and `docs` don’t need one.
-For any other PR that needs none, tick the PR template’s “Release notes not necessary because:” box and give the reason.
+For any user-visible changes, please make sure a note has been added to the release notes using `hatch run towncrier:create` (see towncrier’s [tutorial][towncrier tutorial]).
+When asked for “Issue number (`+` if none)”, enter the *PR number* instead.
+PRs of type `style`, `refactor`, `test`, `build`, `ci` and `docs` don’t need one;
+for any other PR that needs none, check the “Release notes not necessary because:” box in the PR template.
 
 [conventional commits]: https://www.conventionalcommits.org/
 [towncrier tutorial]: https://towncrier.readthedocs.io/en/stable/tutorial.html
 
 ## Publishing a release
 
-Versions follow [Semantic Versioning][semver] and are derived from git tags (`vX.Y.Z`) by hatch-vcs.
-
 1. Go to the [release workflow][] and click {guilabel}`Run workflow`.
 2. Select the branch: `main` for a major/minor release,
-   or the release series branch for a *patch* release (e.g. `1.9.x` when releasing `1.9.1`).
+   or the release series branch for a *patch* release (e.g. `1.9.x` when releasing version `1.9.1`).
 3. Optionally enter the version, such as `1.10.0rc1`.
-   By default, it’s the next minor version on `main` and the next patch version on a release series branch.
+   By default, it’s the next minor version on `main` (e.g. `1.10.0`) and the next patch version on a release series branch (e.g. `1.9.1`).
 
 This opens a PR that compiles the release notes, set to merge automatically once CI passes.
-When it is merged, the workflow creates the tag and the GitHub release (a pre-release for versions like `1.10.0rc1`),
-publishes the package to [PyPI][], and for an `X.Y.0` release creates the `X.Y.x` release series branch.
+When it is merged, the workflow:
 
-Merged `fix:` and `perf:` PRs are backported to the newest release series branch automatically.
-Add the {guilabel}`no backport` label before merging to prevent that.
-To backport any other PR, add the {guilabel}`backport` label, also after merging.
+- creates the tag and GitHub [release][releases] (marked as a pre-release for versions like `1.10.0rc1`),
+  and uploads the package to PyPI;
+- for a patch release: backports the release notes to `main`, merge that PR;
+- for an `X.Y.0` release: creates the `X.Y.x` release series branch.
 
-[semver]: https://semver.org/
 [release workflow]: https://github.com/scverse/squidpy/actions/workflows/release.yaml
-[pypi]: https://pypi.org/
+[releases]: https://github.com/scverse/squidpy/releases
+
+### Backporting
+
+Bug fixes and performance improvements should be added to both the development and the newest release branch.
+To accomplish this, merged PRs into `main` whose title starts with `fix:` or `perf:` are automatically backported to the newest release branch,
+which opens a PR into that branch.
+If such a PR shouldn’t be backported, add the {guilabel}`no backport` label before merging.
+To backport any other PR to the newest release branch, add the {guilabel}`backport` label.
+
+The [backport workflow][] uses [backport-action][], which also reacts to labels like {guilabel}`backport main`,
+for backporting to a specific branch.
+Labels can also be added after merging.
+
+If cherry-picking runs into a conflict, a draft PR with the conflicting commit is created,
+and the original PR gets a comment with instructions on how to resolve it.
+
+[backport workflow]: https://github.com/scverse/squidpy/actions/workflows/backport.yaml
+[backport-action]: https://github.com/korthout/backport-action
 
 ## Writing documentation
 

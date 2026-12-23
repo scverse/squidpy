@@ -105,6 +105,7 @@ dev = [
   "notebook",
   "pre-commit>=3",
   "ruff",
+  "towncrier>=24.8", # release notes tool
 ]
 test = [
   "coverage[toml]>=7",
@@ -175,6 +176,8 @@ environments.test-py314 = { features = [ "test", "py314" ], solve-group = "py314
 line-length = 120
 exclude = [
   ".git",
+  # copied from scverse/anndata, keep it the same there and here
+  ".scripts/ci/towncrier_automation.py",
   ".tox",
   "__pycache__",
   "build",
@@ -338,12 +341,12 @@ filename = "docs/release-notes/{version}.md"
 title_format = "(v{version})=\n### {version} {{small}}`{project_date}`"
 issue_format = "{{pr}}`{issue}`"
 single_file = false
+fragment.breaking.name = "Breaking changes"  # add `!` to commit type (e.g. “feature!:”)
+fragment.chore.name = "Miscellaneous changes"
+fragment.docs.name = "Documentation"
 # Valid fragments should be a subset of conventional commit types (except for `breaking`):
 # https://github.com/commitizen/conventional-commit-types/blob/master/index.json
 # style, refactor, test, build, ci: should not go into changelog
-fragment.breaking.name = "Breaking changes"  # add `!` to commit type (e.g. “feat!:”)
-fragment.chore.name = "Miscellaneous changes"
-fragment.docs.name = "Documentation"
 fragment.feat.name = "Features"
 fragment.fix.name = "Bug fixes"
 fragment.perf.name = "Performance"

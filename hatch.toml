@@ -9,8 +9,6 @@ scripts.open = "python3 -m webbrowser -t docs/_build/html/index.html"
 scripts.clean = "git clean -fdX -- {args:docs}"
 
 [envs.towncrier]
-detached = true
-dependencies = ["towncrier>=24.8"]
 scripts.create = "towncrier create {args}"
 scripts.clean = "git restore --source=HEAD --staged --worktree -- docs/release-notes"
 

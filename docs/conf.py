@@ -23,7 +23,7 @@ version = info["Version"]
 urls = dict(pu.split(", ") for pu in info.get_all("Project-URL"))
 source_repository = urls["Source"]
 release = info["Version"]
-issues_default_group_project = "scverse/squidpy"
+issues_github_path = "scverse/squidpy"
 
 extensions = [
     "scverse_doc",
@@ -64,7 +64,7 @@ myst_heading_anchors = 2
 # This pattern also affects html_static_path and html_extra_path.
 exclude_patterns = [
     *DEFAULTS.exclude_patterns,
-    # the release notes directive includes the version files, so only index.md is a page
+    # exclude all 1.x.y.md files, but not index.md
     "release-notes/[!i]*.md",
     "build",
 ]
@@ -223,3 +223,4 @@ def setup(app: Sphinx) -> None:
     app.add_css_file("css/custom.css")
     app.add_css_file("css/dataframe.css")  # had to add this manually
     app.add_generic_role("small", partial(nodes.inline, classes=["small"]))
+    app.add_generic_role("smaller", partial(nodes.inline, classes=["smaller"]))
