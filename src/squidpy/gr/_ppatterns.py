@@ -41,11 +41,11 @@ from squidpy.gr._moran_moments import (
     depth_join_moments,
     feature_sums,
     graph_coefficients,
+    johnson_pval,
     join_count_sf,
     join_moments,
     lib_pairs,
     moments_from_power_sums,
-    johnson_pval,
     run_tasks,
     triangles,
 )
@@ -429,7 +429,10 @@ def _randomisation_columns(
 ) -> dict[str, NDArrayA]:
     """Randomisation moments, trust scores and the permutation-free p-value per feature, from :func:`_moran_sums`."""
     n_feat, n = len(score), g.shape[0]
-    out = {k: np.full(n_feat, np.nan) for k in ("var_rand", "skew_rand", "kurt_rand", "n_eff", "n_pairs", "pval_rand", "p_min")}
+    out = {
+        k: np.full(n_feat, np.nan)
+        for k in ("var_rand", "skew_rand", "kurt_rand", "n_eff", "n_pairs", "pval_rand", "p_min")
+    }
     out["test"] = np.full(n_feat, "none", dtype=object)
     if n < 6:  # the third moment needs 6 distinct observations
         out["testable"] = np.zeros(n_feat, dtype=bool)
@@ -445,7 +448,7 @@ def _randomisation_columns(
     pair_rate = adj.nnz / (n * (n - 1))  # chance that two random observations are neighbours
     out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
     pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
-    p3 = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed)
+    p3 = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed=two_tailed)
     p3 = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(p3, _P_FLOOR), p3)
 
     # Join count within the minority class (nonzero or zero observations), for features below the cut-offs

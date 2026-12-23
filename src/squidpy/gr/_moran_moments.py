@@ -249,7 +249,7 @@ def _johnson_su(skew2: NDArrayA, kurt: NDArrayA) -> tuple[NDArrayA, NDArrayA]:
 
 
 def johnson_pval(
-    score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, kurt: NDArrayA, two_tailed: bool
+    score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, kurt: NDArrayA, *, two_tailed: bool
 ) -> NDArrayA:
     """P(I >= score) under a Johnson S_U law with the given mean, variance, skewness and excess kurtosis.
 
@@ -259,7 +259,9 @@ def johnson_pval(
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         normal = ~(np.abs(skew) >= 0.01)
-        z = (score - expected) / np.sqrt(var) * np.where((skew < 0) & ~normal, -1.0, 1.0)  # mirrored to positive skewness
+        z = (
+            (score - expected) / np.sqrt(var) * np.where((skew < 0) & ~normal, -1.0, 1.0)
+        )  # mirrored to positive skewness
         skew2 = np.where(normal, 0.01**2, skew**2)
         w0 = _lognormal_omega(skew2)
         su = (kurt > (w0**4 + 2 * w0**3 + 3 * w0**2 - 6) * (1 + 1e-6)) & ~normal
