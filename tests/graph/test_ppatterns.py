@@ -179,7 +179,7 @@ def test_spatial_autocorr_attr(dummy_adata: AnnData, attr: Literal["X", "obs", "
 
 
 def test_randomisation_moments_match_enumeration() -> None:
-    """Exact mean, variance and skewness of Moran's I equal those over all permutations of 7 observations."""
+    """Exact mean, variance, skewness and kurtosis of Moran's I equal those over all permutations of 7 observations."""
     rng = np.random.default_rng(0)
     n = 7
     w = sp.random(n, n, density=0.5, random_state=1, format="csr")
@@ -195,10 +195,11 @@ def test_randomisation_moments_match_enumeration() -> None:
     for x in (z.T, sp.csr_matrix(z.T)):  # features x observations, through the kernel's dense and sparse paths
         sums = _moran_sums(w, x, counts=None, lib=None, residualize=None)
         np.testing.assert_allclose(n / w.sum() * sums[:, 0] / sums[:, 2], scores[0], rtol=1e-10)
-        mean, var, skew, _ = moments_from_power_sums(sums[:, 1:7].T, n, coef, w.sum())
+        mean, var, skew, kurt, _ = moments_from_power_sums(sums[:, 1:9].T, n, coef, w.sum())
         np.testing.assert_allclose(mean, scores.mean(0), rtol=1e-10)
         np.testing.assert_allclose(var, scores.var(0), rtol=1e-10)
         np.testing.assert_allclose(skew, stats.skew(scores), rtol=1e-10)
+        np.testing.assert_allclose(kurt, stats.kurtosis(scores), rtol=1e-9)
 
 
 def test_pearson3_pval_tails() -> None:

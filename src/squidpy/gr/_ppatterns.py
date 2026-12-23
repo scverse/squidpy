@@ -406,7 +406,7 @@ def _moran_sums(
     c.eliminate_zeros()
     ulib, lib_idx, uw = _lib_index(lib, w.shape[0])
     e = lib_pairs(w, lib_idx, len(ulib))
-    out = np.empty((det.shape[1], 10))
+    out = np.empty((det.shape[1], 12))
     run_tasks(
         feature_sums, det.shape[1], n_threads,
         ptr(w.indptr), ind(w.indices), w.data, lib_idx[w.indices], ptr(wt.indptr), ind(wt.indices), wt.data,
@@ -429,7 +429,7 @@ def _randomisation_columns(
 ) -> dict[str, NDArrayA]:
     """Randomisation moments, trust scores and the permutation-free p-value per feature, from :func:`_moran_sums`."""
     n_feat, n = len(score), g.shape[0]
-    out = {k: np.full(n_feat, np.nan) for k in ("var_rand", "skew_rand", "n_eff", "n_pairs", "pval_rand", "p_min")}
+    out = {k: np.full(n_feat, np.nan) for k in ("var_rand", "skew_rand", "kurt_rand", "n_eff", "n_pairs", "pval_rand", "p_min")}
     out["test"] = np.full(n_feat, "none", dtype=object)
     if n < 6:  # the third moment needs 6 distinct observations
         out["testable"] = np.zeros(n_feat, dtype=bool)
@@ -438,8 +438,8 @@ def _randomisation_columns(
         logg.warning("The graph has self-loops; `var_rand`, `skew_rand` and `pval_rand` are NaN")
         out["testable"] = np.zeros(n_feat, dtype=bool)
         return out
-    _, out["var_rand"], out["skew_rand"], out["n_eff"] = moments_from_power_sums(
-        sums[:, 1:7].T, n, graph_coefficients(g), g.sum()
+    _, out["var_rand"], out["skew_rand"], out["kurt_rand"], out["n_eff"] = moments_from_power_sums(
+        sums[:, 1:9].T, n, graph_coefficients(g), g.sum()
     )
     adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
     pair_rate = adj.nnz / (n * (n - 1))  # chance that two random observations are neighbours
@@ -449,7 +449,7 @@ def _randomisation_columns(
     p3 = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(p3, _P_FLOOR), p3)
 
     # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
-    m, joins, degsum = sums[:, 7], sums[:, 8], sums[:, 9]
+    m, joins, degsum = sums[:, 9], sums[:, 10], sums[:, 11]
     minority = np.minimum(m, n - m)
     cand = ~pearson3 & (minority > 0) & np.isfinite(score)
     # pairs among zeros = all pairs - pairs touching a nonzero observation

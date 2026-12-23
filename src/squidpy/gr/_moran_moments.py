@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+from itertools import permutations
 from math import factorial, prod
 from typing import Any
 
@@ -47,27 +48,29 @@ def _set_partitions(m: int) -> tuple[tuple[int, ...], ...]:
     return ((),) if m == 0 else tuple((*p, b) for p in _set_partitions(m - 1) for b in range(len(set(p)) + 1))
 
 
-@cache
-def _mobius(p: tuple[int, ...], q: tuple[int, ...]) -> int:
-    """Moebius function of the partition lattice; 0 unless ``p`` refines ``q``."""
-    pairs = set(zip(p, q, strict=True))
-    if len(pairs) > len(set(p)):
-        return 0
-    return prod((-1) ** (c - 1) * factorial(c - 1) for c in Counter(b for _, b in pairs).values())
+def _coarsenings(p: tuple[int, ...]) -> list[tuple[tuple[int, ...], int]]:
+    """Partitions ``q`` coarser than ``p`` with the Moebius function ``mu(p, q)`` of the partition lattice."""
+    out = []
+    for sigma in _set_partitions(len(set(p))):
+        seen: dict[int, int] = {}
+        q = tuple(seen.setdefault(sigma[b], len(seen)) for b in p)
+        out.append((q, prod((-1) ** (c - 1) * factorial(c - 1) for c in Counter(sigma).values())))
+    return out
 
 
-def _contract(terms: dict[str, float], rows: dict[int, NDArrayA], q: tuple[int, ...]) -> float:
-    """Sum over all values of ``q``'s blocks of ``prod_t a[q(2t), q(2t+1)]`` for symmetric ``a`` with zero diagonal."""
+def _components(q: tuple[int, ...]) -> tuple[Any, ...] | None:
+    """Connected components of the multigraph with one edge per index pair of ``q``, each in canonical form
+    (sorted ``(u, v, multiplicity)``, smallest over vertex relabellings); None if ``q`` puts an edge on the diagonal."""
     edges: Counter[tuple[int, int]] = Counter()
     for u, v in zip(q[::2], q[1::2], strict=True):
         if u == v:
-            return 0.0
+            return None
         edges[min(u, v), max(u, v)] += 1
-    adj: dict[int, list[int]] = defaultdict(list)
+    adj: dict[int, set[int]] = defaultdict(set)
     for u, v in edges:
-        adj[u].append(v)
-        adj[v].append(u)
-    total, seen = 1.0, set()
+        adj[u].add(v)
+        adj[v].add(u)
+    out, seen = [], set()
     for start in adj:
         if start in seen:
             continue
@@ -78,57 +81,117 @@ def _contract(terms: dict[str, float], rows: dict[int, NDArrayA], q: tuple[int, 
                     comp.add(y)
                     stack.append(y)
         seen |= comp
-        mults = [m for e, m in edges.items() if e[0] in comp]
-        if len(mults) == 1:  # one edge, possibly repeated
-            total *= terms[f"sum{mults[0]}"]
-        elif len(mults) == 2:  # path of two edges
-            total *= float(rows[mults[0]] @ rows[mults[1]])
-        elif len(comp) == 4:  # star or path of three edges
-            total *= terms["star" if max(len(adj[v]) for v in comp) == 3 else "path"]
-        else:
-            total *= terms["triangle"]
-    return total
+        verts = sorted(comp)
+        out.append(
+            min(
+                tuple(sorted((min(lab[u], lab[v]), max(lab[u], lab[v]), m) for (u, v), m in edges.items() if u in comp))
+                for perm in permutations(range(len(verts)))
+                for lab in [dict(zip(verts, perm, strict=True))]
+            )
+        )
+    return tuple(sorted(out))
 
 
-def graph_coefficients(w: sparse.spmatrix | NDArrayA) -> Coefficients:
-    """Coefficients of the power-sum polynomials for the first three raw moments of ``z' W z`` under randomisation."""
+@cache
+def _moment_structure(k: int) -> tuple[list[tuple[int, ...]], list[Any], NDArrayA]:
+    """The part of the k-th moment that doesn't depend on the graph.
+
+    Returns the integer partitions ``lam`` of 2k, the distinct component multisets ``sig`` of the partitions of the 2k
+    index positions, and ``c[m, lam, sig]`` such that the coefficient of ``prod_s p_s`` (s in lam) is
+    ``sum_m c[m, lam] @ graph_sums / (n (n - 1) ... (n - m + 1))``: the exact-pattern sum of A for a partition with m
+    blocks is ``sum_q mu(p, q) graph_sum(q)`` over coarser q, and the same holds for ``z z'`` with power-sum products.
+    """
+    parts = _set_partitions(2 * k)
+    lams: dict[tuple[int, ...], int] = {}
+    sigs: dict[Any, int] = {}
+    lam_of, sig_of = {}, {}
+    for q in parts:
+        lam_of[q] = lams.setdefault(tuple(sorted(Counter(q).values())), len(lams))
+        comp = _components(q)
+        sig_of[q] = -1 if comp is None else sigs.setdefault(comp, len(sigs))
+    c = np.zeros((2 * k + 1, len(lams), len(sigs)))
+    for p in parts:
+        by_lam, by_sig = np.zeros(len(lams)), np.zeros(len(sigs))
+        for q, mu in _coarsenings(p):
+            by_lam[lam_of[q]] += mu
+            if sig_of[q] >= 0:
+                by_sig[sig_of[q]] += mu
+        c[len(set(p))] += np.outer(by_lam, by_sig)
+    return list(lams), list(sigs), c
+
+
+def _graph_sum(powers: dict[int, sparse.csr_matrix], edges: tuple[tuple[int, int, int], ...]) -> float:
+    """Sum over all vertex assignments of ``prod a_uv^mult`` for a connected pattern with at most four edges: a tree, a
+    4-cycle, or a triangle with at most one pendant edge. ``powers[m]`` is the elementwise m-th power of A."""
+    n_vert = 1 + max(max(u, v) for u, v, _ in edges)
+    if len(edges) == n_vert - 1:  # tree: pass messages from the leaves to vertex 0
+        adj: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        for u, v, m in edges:
+            adj[u].append((v, m))
+            adj[v].append((u, m))
+
+        def message(v: int, parent: int) -> NDArrayA:
+            out = np.ones(powers[1].shape[0])
+            for w, m in adj[v]:
+                if w != parent:
+                    out = out * (powers[m] @ message(w, v))
+            return out
+
+        return float(message(0, -1).sum())
+    if len(edges) == 4 and n_vert == 4 and all(sum(x in e[:2] for e in edges) == 2 for x in range(4)):  # 4-cycle
+        a2 = powers[1] @ powers[1]
+        return float(a2.multiply(a2).sum())
+    mult = {(u, v): m for u, v, m in edges}
+    deg = Counter(x for e in mult for x in e)
+    i, j, k = (x for x in range(n_vert) if deg[x] >= 2)
+    weight = np.ones(powers[1].shape[0])
+    for (u, v), m in mult.items():  # the pendant edge hangs off the triangle vertex ``i``
+        if deg[u] == 1 or deg[v] == 1:
+            anchor = v if deg[u] == 1 else u
+            weight = np.asarray(powers[m].sum(1)).ravel()
+            i, j, k = anchor, *(x for x in (i, j, k) if x != anchor)
+    get = lambda x, y: powers[mult[min(x, y), max(x, y)]]  # noqa: E731
+    return float(weight @ np.asarray((get(i, j) @ get(j, k)).multiply(get(k, i)).sum(1)).ravel())
+
+
+def graph_coefficients(w: sparse.spmatrix | NDArrayA, kmax: int = 4) -> Coefficients:
+    """Coefficients of the power-sum polynomials for the first ``kmax`` raw moments of ``z' W z`` under randomisation."""
     w = sparse.csr_matrix(w, dtype=np.float64)
     a = sparse.csr_matrix((w + w.T) / 2.0)
     a.setdiag(0)
     a.eliminate_zeros()
     n = a.shape[0]
-    powers = {m: a.power(m) for m in (1, 2, 3)}
-    rows = {m: np.asarray(p.sum(1)).ravel() for m, p in powers.items()}
-    terms = {f"sum{m}": float(p.sum()) for m, p in powers.items()}
-    terms |= {"star": float((rows[1] ** 3).sum()), "path": float(rows[1] @ (a @ rows[1]))}
-    terms["triangle"] = float(a.multiply(a @ a).sum())
+    powers = {m: a.power(m) for m in range(1, kmax + 1)}
+    value: dict[Any, float] = {}
     coef = {}
-    for k in (1, 2, 3):
-        parts = _set_partitions(2 * k)
-        ge = {q: _contract(terms, rows, q) for q in parts}
-        # E = sum_p exactA_p exactB_p / n_(|p|), exact_p = sum_q mu(p, q) ge_q; B's unrestricted sums are power-sum products
-        v = {p: sum(_mobius(p, q) * ge[q] for q in parts) / prod(n - i for i in range(len(set(p)))) for p in parts}
-        u: dict[tuple[int, ...], float] = defaultdict(float)
-        for q in parts:
-            u[tuple(sorted(Counter(q).values()))] += sum(_mobius(p, q) * v[p] for p in parts)
-        coef[k] = dict(u)
+    for k in range(1, kmax + 1):
+        lams, sigs, c = _moment_structure(k)
+        for sig in sigs:
+            for comp in sig:
+                if comp not in value:
+                    value[comp] = _graph_sum(powers, comp)
+        ge = np.array([prod(value[comp] for comp in sig) for sig in sigs])
+        falling = np.cumprod([1.0, *(float(n - i) for i in range(2 * k))])  # n (n - 1) ... (n - m + 1), 0 if m > n
+        u = sum(c[m] @ ge / falling[m] for m in range(1, 2 * k + 1) if falling[m])
+        coef[k] = dict(zip(lams, u, strict=True))
     return coef
 
 
 def moments_from_power_sums(
     sums: NDArrayA, n: int, coef: Coefficients, s0: float
-) -> tuple[NDArrayA, NDArrayA, NDArrayA, NDArrayA]:
-    """Exact mean, variance and skewness of Moran's I under randomisation from each feature's centred power sums
-    (rows s = 1..6), plus the effective number of observations ``(sum z^2)^2 / sum z^4`` (the nonzero count for 0/1
-    features)."""
+) -> tuple[NDArrayA, NDArrayA, NDArrayA, NDArrayA, NDArrayA]:
+    """Exact mean, variance, skewness and excess kurtosis of Moran's I under randomisation from each feature's centred
+    power sums (rows s = 1..8), plus the effective number of observations ``(sum z^2)^2 / sum z^4`` (the nonzero count
+    for 0/1 features)."""
     with np.errstate(divide="ignore", invalid="ignore"):
         scale = np.sqrt(sums[1] / n)  # scaled to sum z^2 = n
-        p = {s: sums[s - 1] / scale**s for s in range(1, 7)}
-        m1, m2, m3 = (sum(c * prod(p[s] for s in lam) for lam, c in coef[k].items()) / s0**k for k in (1, 2, 3))
+        p = {s: sums[s - 1] / scale**s for s in range(1, 9)}
+        m1, m2, m3, m4 = (sum(c * prod(p[s] for s in lam) for lam, c in coef[k].items()) / s0**k for k in (1, 2, 3, 4))
         var = m2 - m1**2
         skew = (m3 - 3 * m1 * m2 + 2 * m1**3) / var**1.5
+        kurt = (m4 - 4 * m1 * m3 + 6 * m1**2 * m2 - 3 * m1**4) / var**2 - 3
         n_eff = n**2 / p[4]
-    return m1, var, skew, n_eff
+    return m1, var, skew, kurt, n_eff
 
 
 def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, two_tailed: bool) -> NDArrayA:
@@ -224,7 +287,7 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
     mode,
     out,
 ):  # type: ignore[no-untyped-def]
-    """For features ``lo:hi`` (CSC columns of ``c``): ``out[f]`` = (z'Wz, sums of z^s for s = 1..6, nonzero count,
+    """For features ``lo:hi`` (CSC columns of ``c``): ``out[f]`` = (z'Wz, sums of z^s for s = 1..8, nonzero count,
     pairs in A among the nonzero observations, sum of their A-degrees), with z the centred feature.
 
     ``mode`` 0: the values; 1: their residual on the centred log library size; 2: the NB Pearson residual of counts
@@ -249,7 +312,7 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
     for f in range(lo, hi):
         c0, c1 = cptr[f], cptr[f + 1]
         if mode != 2 and c1 - c0 == n and cval[c0:c1].min() == cval[c0:c1].max():  # constant: no residual left
-            out[f, :7] = np.nan
+            out[f, :9] = np.nan
             _joins(f, aptr, aind, dptr, dind, mark, out)
             continue
         tot = slope = 0.0
@@ -284,10 +347,10 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
             beta[u] -= mean
         for t in range(c0, c1):
             zeros[lib_idx[cind[t]]] -= 1
-        sums = np.zeros(6)  # zero class per library size plus the nonzeros, each centred: no cancellation
+        sums = np.zeros(8)  # zero class per library size plus the nonzeros, each centred: no cancellation
         for u in range(n_u):
             dk = 1.0
-            for k in range(6):
+            for k in range(8):
                 dk *= beta[u]
                 sums[k] += zeros[u] * dk
         for t in range(c0, c1):
@@ -298,7 +361,7 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
                 i = cind[t]
                 delta[i] += beta[lib_idx[i]]
                 dk = 1.0
-                for k in range(6):
+                for k in range(8):
                     dk *= delta[i]
                     sums[k] += dk
             for i in range(n):
@@ -316,7 +379,7 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
                 i = cind[t]
                 b, dl = beta[lib_idx[i]], delta[i]
                 dk = 1.0
-                for k in range(6):
+                for k in range(8):
                     dk *= b + dl
                     sums[k] += dk
                 acc = 0.0
@@ -328,13 +391,13 @@ def feature_sums(  # noqa: PLR0913, PLR0917  # pragma: no cover - numba: flat po
         for t in range(c0, c1):
             delta[cind[t]] = 0.0
         out[f, 0] = q
-        out[f, 1:7] = sums
+        out[f, 1:9] = sums
         _joins(f, aptr, aind, dptr, dind, mark, out)
 
 
 @njit(nogil=True, cache=True)
 def _joins(f, aptr, aind, dptr, dind, mark, out):  # type: ignore[no-untyped-def]  # noqa: PLR0913, PLR0917  # pragma: no cover
-    """Nonzero count, pairs in A among the nonzero observations and the sum of their A-degrees, into ``out[f, 7:]``."""
+    """Nonzero count, pairs in A among the nonzero observations and the sum of their A-degrees, into ``out[f, 9:]``."""
     joins = degsum = 0.0
     for t in range(dptr[f], dptr[f + 1]):
         mark[dind[t]] = True
@@ -345,7 +408,7 @@ def _joins(f, aptr, aind, dptr, dind, mark, out):  # type: ignore[no-untyped-def
             joins += mark[aind[e]]
     for t in range(dptr[f], dptr[f + 1]):
         mark[dind[t]] = False
-    out[f, 7], out[f, 8], out[f, 9] = dptr[f + 1] - dptr[f], joins / 2, degsum
+    out[f, 9], out[f, 10], out[f, 11] = dptr[f + 1] - dptr[f], joins / 2, degsum
 
 
 BLOCK = 8
