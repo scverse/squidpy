@@ -31,6 +31,7 @@ __all__ = [
     "feature_sums",
     "graph_coefficients",
     "join_count_sf",
+    "johnson_pval",
     "join_moments",
     "lib_pairs",
     "moments_from_power_sums",
@@ -208,6 +209,74 @@ def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArray
     gamma_side = (z * skew > 0) & ~normal
     p = np.where(gamma_side, stats.gamma.sf(np.abs(z) * np.sqrt(shape) + shape, shape), stats.norm.sf(np.abs(z)))
     return np.minimum(2 * p, 1.0)
+
+
+def _lognormal_omega(skew2: NDArrayA) -> NDArrayA:
+    """``exp(sigma^2)`` of the lognormal with squared skewness ``skew2``: the root of ``(w - 1) (w + 2)^2 = skew2``."""
+    t = np.cbrt(1 + skew2 / 2 + np.sqrt(skew2 + skew2**2 / 4))
+    return t + 1 / t - 1
+
+
+def _johnson_su(skew2: NDArrayA, kurt: NDArrayA) -> tuple[NDArrayA, NDArrayA]:
+    """Johnson S_U law ``sinh((Z - gamma) / delta)`` with squared skewness ``skew2`` and kurtosis ``kurt`` (not excess):
+    ``omega = exp(1 / delta^2)`` and ``cosh(2 gamma / delta)``.
+
+    For a given omega the kurtosis fixes ``c = cosh(2 gamma / delta)`` through a quadratic; the skewness then falls
+    from that of the lognormal with this kurtosis (c infinite) to 0 at the symmetric law, so omega follows by bisection.
+    """
+
+    def cosh2(w: NDArrayA) -> NDArrayA:
+        k = w**2 * (w**4 + 2 * w**3 + 3 * w**2 - 3)
+        qa, qb, qc = 2 * (k - kurt * w**2), 4 * w * (w * (w + 2) - kurt), 3 * (2 * w + 1) - k - 2 * kurt
+        return (-qb + np.sqrt(np.maximum(qb**2 - 4 * qa * qc, 0.0))) / (2 * qa)
+
+    hi = np.sqrt(np.sqrt(2 * kurt - 2) - 1)  # the symmetric law with this kurtosis
+    lo, top = np.ones_like(hi), hi  # lo: the lognormal with this kurtosis, w^4 + 2 w^3 + 3 w^2 - 3 = kurt
+    for _ in range(60):
+        w = (lo + top) / 2
+        below = w**4 + 2 * w**3 + 3 * w**2 - 3 < kurt
+        lo, top = np.where(below, w, lo), np.where(below, top, w)
+    lo = top
+    for _ in range(60):
+        w = (lo + hi) / 2
+        c = np.maximum(cosh2(w), 1.0)
+        sh = np.sqrt((c - 1) / 2)
+        b1 = w * (w - 1) * (w * (w + 2) * (3 * sh + 4 * sh**3) + 3 * sh) ** 2 / (2 * (w * c + 1) ** 3)
+        low = b1 < skew2  # too little skewness: omega is too large
+        lo, hi = np.where(low, lo, w), np.where(low, w, hi)
+    w = (lo + hi) / 2
+    return w, np.maximum(cosh2(w), 1.0)
+
+
+def johnson_pval(
+    score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, kurt: NDArrayA, two_tailed: bool
+) -> NDArrayA:
+    """P(I >= score) under a Johnson S_U law with the given mean, variance, skewness and excess kurtosis.
+
+    S_U needs more kurtosis than the lognormal with that skewness has; below it, the shifted lognormal (the S_U limit)
+    is used, so the tail is never lighter than the lognormal's. With ``two_tailed``, twice the smaller tail. The
+    lognormal's short tail is bounded, so that side, and features with absolute skewness below 0.01, get the normal tail.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        normal = ~(np.abs(skew) >= 0.01)
+        z = (score - expected) / np.sqrt(var) * np.where((skew < 0) & ~normal, -1.0, 1.0)  # mirrored to positive skewness
+        skew2 = np.where(normal, 0.01**2, skew**2)
+        w0 = _lognormal_omega(skew2)
+        su = (kurt > (w0**4 + 2 * w0**3 + 3 * w0**2 - 6) * (1 + 1e-6)) & ~normal
+        w, c = _johnson_su(skew2, np.where(su, kurt + 3, 4.0))
+        sh = np.sqrt((c - 1) / 2)  # sinh(-gamma / delta) > 0
+        u = np.sqrt(w) * sh + z * np.sqrt((w - 1) * (w * c + 1) / 2)
+        arg_su = (np.arcsinh(u) - np.arcsinh(sh)) / np.sqrt(np.log(w))
+        arg = np.sqrt(w0) + z * np.sqrt(w0 * (w0 - 1))
+        upper_ln = stats.norm.sf(np.log(np.maximum(arg, 1e-300)) / np.sqrt(np.log(w0)))
+        long_side = np.where(su, stats.norm.sf(arg_su), upper_ln)  # P(Z' >= z) in the mirrored law
+        short_su = stats.norm.cdf(arg_su)
+    up = (skew >= 0) & ~normal  # is the upper tail of I the long side?
+    upper = np.where(normal, stats.norm.sf(z), np.where(up, long_side, np.where(su, short_su, stats.norm.sf(-z))))
+    if not two_tailed:
+        return upper
+    lower = np.where(normal, stats.norm.cdf(z), np.where(up, np.where(su, short_su, stats.norm.cdf(z)), long_side))
+    return np.minimum(2 * np.minimum(upper, lower), 1.0)
 
 
 @njit(cache=True)

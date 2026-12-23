@@ -14,7 +14,13 @@ from scipy import stats
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
-from squidpy.gr._moran_moments import graph_coefficients, join_count_sf, moments_from_power_sums, pearson3_pval
+from squidpy.gr._moran_moments import (
+    graph_coefficients,
+    johnson_pval,
+    join_count_sf,
+    moments_from_power_sums,
+    pearson3_pval,
+)
 from squidpy.gr._ppatterns import _find_min_max, _moran_sums, _occur_count
 
 MORAN_K = "moranI"
@@ -200,6 +206,27 @@ def test_randomisation_moments_match_enumeration() -> None:
         np.testing.assert_allclose(var, scores.var(0), rtol=1e-10)
         np.testing.assert_allclose(skew, stats.skew(scores), rtol=1e-10)
         np.testing.assert_allclose(kurt + 3, stats.kurtosis(scores, fisher=False), rtol=1e-9)
+
+
+def test_johnson_pval_matches_scipy() -> None:
+    """Johnson S_U matched to skewness and kurtosis; the shifted lognormal below the lognormal's kurtosis."""
+    z = np.array([-3.0, -1.0, 0.5, 2.0, 6.0, 12.0])
+    for a, b in ((-0.3, 1.5), (-2.0, 2.5), (-5.0, 3.0), (1.0, 2.0)):  # a > 0: negative skewness
+        m, v, sk, ku = stats.johnsonsu.stats(a, b, moments="mvsk")
+        want = stats.johnsonsu.sf(m + z * np.sqrt(v), a, b)
+        got = johnson_pval(m + z * np.sqrt(v), m, np.full(6, v), np.full(6, sk), np.full(6, ku), two_tailed=False)
+        np.testing.assert_allclose(got, want, rtol=1e-6)
+        two = johnson_pval(m + z * np.sqrt(v), m, np.full(6, v), np.full(6, sk), np.full(6, ku), two_tailed=True)
+        np.testing.assert_allclose(two, np.minimum(2 * np.minimum(want, 1 - want), 1), rtol=1e-6)
+    sigma = 0.4  # lognormal: its own kurtosis is the boundary, and less kurtosis gives the same p
+    m, v, sk, ku = stats.lognorm.stats(sigma, moments="mvsk")
+    for kurt in (ku, ku / 2):
+        got = johnson_pval(m + z[2:] * np.sqrt(v), m, np.full(4, v), np.full(4, sk), np.full(4, kurt), two_tailed=False)
+        np.testing.assert_allclose(got, stats.lognorm.sf(m + z[2:] * np.sqrt(v), sigma), rtol=1e-5)
+    # short side of the lognormal and near-zero skewness: normal
+    np.testing.assert_allclose(johnson_pval(np.array([-2.0]), 0.0, np.ones(1), np.full(1, 0.5), np.zeros(1), False), stats.norm.sf(-2))
+    np.testing.assert_allclose(johnson_pval(np.array([3.0]), 0.0, np.ones(1), np.full(1, -0.5), np.zeros(1), False), stats.norm.sf(3))
+    np.testing.assert_allclose(johnson_pval(np.array([3.0]), 0.0, np.ones(1), np.full(1, -0.001), np.full(1, 0.2), False), stats.norm.sf(3))
 
 
 def test_pearson3_pval_tails() -> None:

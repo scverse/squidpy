@@ -45,7 +45,7 @@ from squidpy.gr._moran_moments import (
     join_moments,
     lib_pairs,
     moments_from_power_sums,
-    pearson3_pval,
+    johnson_pval,
     run_tasks,
     triangles,
 )
@@ -445,7 +445,7 @@ def _randomisation_columns(
     pair_rate = adj.nnz / (n * (n - 1))  # chance that two random observations are neighbours
     out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
     pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
-    p3 = pearson3_pval(score, expected, out["var_rand"], out["skew_rand"], two_tailed)
+    p3 = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed)
     p3 = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(p3, _P_FLOOR), p3)
 
     # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
