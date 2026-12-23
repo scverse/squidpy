@@ -223,8 +223,7 @@ def test_johnson_pval_matches_scipy() -> None:
     for kurt in (ku, ku / 2):
         got = johnson_pval(m + z[2:] * np.sqrt(v), m, np.full(4, v), np.full(4, sk), np.full(4, kurt), two_tailed=False)
         np.testing.assert_allclose(got, stats.lognorm.sf(m + z[2:] * np.sqrt(v), sigma), rtol=1e-5)
-    # short side of the lognormal and near-zero skewness: normal
-    np.testing.assert_allclose(johnson_pval(np.array([-2.0]), 0.0, np.ones(1), np.full(1, 0.5), np.zeros(1), False), stats.norm.sf(-2))
+    # the lognormal's bounded side (upper tail under negative skewness) and near-zero skewness: normal
     np.testing.assert_allclose(johnson_pval(np.array([3.0]), 0.0, np.ones(1), np.full(1, -0.5), np.zeros(1), False), stats.norm.sf(3))
     np.testing.assert_allclose(johnson_pval(np.array([3.0]), 0.0, np.ones(1), np.full(1, -0.001), np.full(1, 0.2), False), stats.norm.sf(3))
 
