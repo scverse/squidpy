@@ -47,6 +47,23 @@ class TestVarDist:
         np.testing.assert_allclose(df[column], [0.0, 5.0, 10.0, 20.0])
         assert df.index.equals(adata_custom_spatial.obs_names)
 
+    @pytest.mark.parametrize("cluster_key", [None, "cluster"])
+    @pytest.mark.parametrize("library_key", [None, "sample"])
+    def test_coordinate_anchor(self, adata_custom_spatial: AnnData, cluster_key: str | None, library_key: str | None):
+        df = var_by_distance(
+            adata_custom_spatial,
+            groups=[[10.0, 10.0]],
+            cluster_key=cluster_key,
+            library_key=library_key,
+            spatial_key="custom_spatial",
+            copy=True,
+        )
+
+        annotation_columns = [key for key in (cluster_key, library_key) if key is not None]
+        assert df.columns.tolist() == [*annotation_columns, "custom_anchor", "custom_anchor_raw"]
+        np.testing.assert_allclose(df["custom_anchor_raw"], [0.0, 5.0, 10.0, 20.0])
+        assert df.index.equals(adata_custom_spatial.obs_names)
+
     def test_custom_spatial_key_nan_alignment(self, adata_custom_spatial: AnnData):
         adata_custom_spatial.obsm["spatial"] = np.array([[0.0, 0.0], [0.0, 1.0], [0.0, 2.0], [0.0, 3.0]])
         adata_custom_spatial.obsm["custom_spatial"][1] = np.nan
