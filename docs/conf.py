@@ -23,7 +23,7 @@ version = info["Version"]
 urls = dict(pu.split(", ") for pu in info.get_all("Project-URL"))
 source_repository = urls["Source"]
 release = info["Version"]
-issues_github_path = "scverse/squidpy"
+issues_default_group_project = "scverse/squidpy"
 
 extensions = [
     "scverse_doc",

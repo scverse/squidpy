@@ -11,6 +11,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 from packaging.version import Version
+from vcs_versioning import PyProjectData, infer_version_string
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -26,11 +27,8 @@ class Args(argparse.Namespace):
 def infer_version() -> str:
     """Infer the next release version: next minor on `main`, next patch on `X.Y.x` branches.
 
-    Unlike the version hatch-vcs gives builds (e.g. `0.15.0.dev46+g…`), this is stable (e.g. `0.15.0`).
+    Unlike the version hatch-vcs gives builds (e.g. `1.9.0.dev46+g…`), this is stable (e.g. `1.9.0`).
     """
-    # not at the top: pytest’s `--doctest-modules` imports this module in the test env, which lacks it
-    from vcs_versioning import PyProjectData, infer_version_string
-
     version = infer_version_string(
         "squidpy",
         PyProjectData.from_file(),
@@ -117,7 +115,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"--base={base_branch}",
             f"--title={pr_title}",
             f"--body={pr_description}",
-            # see .github/workflows/backport.yml
+            # see .github/workflows/backport.yaml
             *(["--label=backport main"] if base_branch != "main" else []),
             *(["--dry-run"] if args.dry_run else []),
         ],

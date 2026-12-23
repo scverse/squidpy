@@ -263,8 +263,8 @@ When it is merged, the workflow creates the tag and the GitHub release (a pre-re
 publishes the package to [PyPI][], and for an `X.Y.0` release creates the `X.Y.x` release series branch.
 
 Merged `fix:` and `perf:` PRs are backported to the newest release series branch automatically.
-Add the {guilabel}`no backport` label to prevent that, or the {guilabel}`backport` label to backport any other PR.
-Labels also work after merging.
+Add the {guilabel}`no backport` label before merging to prevent that.
+To backport any other PR, add the {guilabel}`backport` label, also after merging.
 
 [semver]: https://semver.org/
 [release workflow]: https://github.com/scverse/squidpy/actions/workflows/release.yaml
