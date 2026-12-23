@@ -1,0 +1,64 @@
+name: Pull Request Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      # initial check
+      - opened
+      - reopened
+      # title or body changes
+      - edited
+      # code change (e.g. this workflow)
+      - synchronize
+
+permissions: {}
+
+jobs:
+  # This job verifies the PR title and determines if “check-relnotes” needs to be run.
+  # Backporting is handled by backport.yaml.
+  check-title:
+    permissions:
+      pull-requests: read
+    name: "Triage: Check PR title"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if release notes are necessary
+        uses: kaisugi/action-regex-match@d67cd689755dc47c5362609e0a6e2e1c93fa721b # v1.0.2
+        id: checked-relnotes
+        with:
+          text: ${{ github.event.pull_request.body }}
+          regex: '^\s*- \[[xX]\].*Release notes?\S* not necessary because:[ \t]*(\S.*)$'
+          flags: m
+      - name: Check if PR title is valid
+        id: check-title
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env: # Needs repo options: “Squash and merge” with commit message set to “PR title”
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      no-relnotes-reason: ${{ steps.checked-relnotes.outputs.group1 }}
+      type: ${{ steps.check-title.outputs.type }}
+  # This job verifies that the relevant release notes file has been modified.
+  check-relnotes:
+    permissions: {}
+    name: Check for release notes
+    runs-on: ubuntu-latest
+    needs: check-title
+    if: github.event.pull_request.user.login != 'pre-commit-ci[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && needs.check-title.outputs.no-relnotes-reason == '' && !contains(fromJSON('["style","refactor","test","build","ci","docs"]'), needs.check-title.outputs.type)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find out if a relevant release fragment is added
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: changes
+        with:
+          filters: | # this is intentionally a string
+            relnotes: 'docs/release-notes/${{ github.event.pull_request.number }}.${{ (contains(github.event.pull_request.title, '!') && 'breaking') || needs.check-title.outputs.type }}.md'
+      - name: Check if a relevant release fragment is added
+        uses: flying-sheep/check@e10bb11109d1434ab16729bd988d78d65d47e163 # v1.0.5
+        with:
+          success: ${{ steps.changes.outputs.relnotes }}

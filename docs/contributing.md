@@ -227,28 +227,47 @@ The CI job is defined in `.github/workflows/test.yaml`,
 however the single point of truth for CI jobs is the Hatch test matrix defined in `pyproject.toml`.
 This means that local testing via hatch and remote testing on CI tests against the same python versions and uses the same environments.
 
+## Pull request titles and release notes
+
+PR titles follow [Conventional Commits][], e.g. `fix(gr): handle empty graphs in spatial_neighbors`.
+The squash-merged title is the commit message, and a CI check enforces the format.
+Mark breaking changes with `!`, e.g. `feat!: …`.
+
+Every user-visible change needs a release note.
+Add one with `hatch run towncrier:create` (see towncrier’s [tutorial][towncrier tutorial]):
+when asked for the “Issue number”, enter the *PR number*.
+This creates `docs/release-notes/{pr}.{type}.md`, where the type matches the PR title’s
+(`feat`, `fix`, `perf`, `docs`, `chore`, `revert`, or `breaking` for titles with `!`).
+Write it for users: what changed and what they need to do, not how it was implemented.
+End it with ``{user}`your-github-handle` `` to credit yourself.
+The latest docs preview the notes of the next release.
+
+PRs of type `style`, `refactor`, `test`, `build`, `ci` and `docs` don’t need one.
+For any other PR that needs none, tick the PR template’s “Release notes not necessary because:” box and give the reason.
+
+[conventional commits]: https://www.conventionalcommits.org/
+[towncrier tutorial]: https://towncrier.readthedocs.io/en/stable/tutorial.html
+
 ## Publishing a release
 
-### Updating the version number
+Versions follow [Semantic Versioning][semver] and are derived from git tags (`vX.Y.Z`) by hatch-vcs.
 
-Before making a release, you need to update the version number in the `pyproject.toml` file.
-Please adhere to [Semantic Versioning][semver], in brief
+1. Go to the [release workflow][] and click {guilabel}`Run workflow`.
+2. Select the branch: `main` for a major/minor release,
+   or the release series branch for a *patch* release (e.g. `1.9.x` when releasing `1.9.1`).
+3. Optionally enter the version, such as `1.10.0rc1`.
+   By default, it’s the next minor version on `main` and the next patch version on a release series branch.
 
-> Given a version number MAJOR.MINOR.PATCH, increment the:
->
-> 1. MAJOR version when you make incompatible API changes,
-> 2. MINOR version when you add functionality in a backwards compatible manner, and
-> 3. PATCH version when you make backwards compatible bug fixes.
->
-> Additional labels for pre-release and build metadata are available as extensions to the MAJOR.MINOR.PATCH format.
+This opens a PR that compiles the release notes, set to merge automatically once CI passes.
+When it is merged, the workflow creates the tag and the GitHub release (a pre-release for versions like `1.10.0rc1`),
+publishes the package to [PyPI][], and for an `X.Y.0` release creates the `X.Y.x` release series branch.
 
-Once you are done, commit and push your changes and navigate to the “Releases” page of this project on GitHub.
-Specify `vX.X.X` as a tag name and create a release.
-For more information, see [managing GitHub releases][].
-This will automatically create a git tag and trigger a Github workflow that creates a release on [PyPI][].
+Merged `fix:` and `perf:` PRs are backported to the newest release series branch automatically.
+Add the {guilabel}`no backport` label to prevent that, or the {guilabel}`backport` label to backport any other PR.
+Labels also work after merging.
 
 [semver]: https://semver.org/
-[managing GitHub releases]: https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository
+[release workflow]: https://github.com/scverse/squidpy/actions/workflows/release.yaml
 [pypi]: https://pypi.org/
 
 ## Writing documentation

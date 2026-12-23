@@ -96,7 +96,7 @@ extensibility
 :hidden: true
 :maxdepth: 2
 
-release_notes
+release-notes/index
 contributing
 citation
 references
