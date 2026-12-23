@@ -104,7 +104,6 @@ def var_by_distance(
         raise TypeError(f"Expected `library_key` to be of type `str`, got `{type(library_key).__name__}`.")
 
     batch_design_matrices = {}
-    anchor_col_id = 2
     # iterate over slide + anchor combinations (anchor only possible as well)
     combinations: Iterator[tuple[str, str | None]] | zip[tuple[list[int | float], str]]  # mypy
     if all(isinstance(x, list) for x in anchor) and isinstance(batch, list):
@@ -120,7 +119,10 @@ def var_by_distance(
         # initialize dataframe and anndata depending on whether multiple slides are used or not
         if batch_var is not None:
             if cluster_key is not None:
-                if anchor_var in pd.unique(adata[adata.obs[library_key] == batch_var].obs[cluster_key]):
+                # custom anchor coordinates are not part of the annotation, only named anchors can be missing
+                if isinstance(anchor_var, list) or anchor_var in pd.unique(
+                    adata[adata.obs[library_key] == batch_var].obs[cluster_key]
+                ):
                     df = _init_design_matrix(
                         adata, cluster_key=cluster_key, library_key=library_key, batch_var=batch_var
                     )
@@ -140,14 +142,12 @@ def var_by_distance(
                     annotation=cluster_key,
                     spatial_key=spatial_key,
                 )
-                anchor_col_id = 1
 
         else:
             df = _init_design_matrix(adata, cluster_key=cluster_key, library_key=None, batch_var=None)
             anchor_coord, batch_coord, nan_ids = _get_coordinates(
                 adata, anchor=anchor_var, annotation=cluster_key, spatial_key=spatial_key
             )
-            anchor_col_id = 1
 
         tree = KDTree(
             anchor_coord, metric=DistanceMetric.get_metric(metric)
@@ -161,7 +161,8 @@ def var_by_distance(
             anchor = ["custom_anchor"]
         if nan_ids.size != 0:  # in case there were nan coordinates before building the tree, add them back in
             mindist = np.insert(mindist, nan_ids - np.arange(len(nan_ids)), np.nan)
-        df.insert(loc=anchor_col_id, column=str(anchor_var), value=mindist)  # add distance measurements to dataframe
+        # add distance measurements to dataframe, after the annotation columns (cluster and/or library, if any)
+        df.insert(loc=df.shape[1], column=str(anchor_var), value=mindist)
         if batch_var is not None:
             df["obs"] = adata[adata.obs[library_key] == batch_var].obs_names
         else:
