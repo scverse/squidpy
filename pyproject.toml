@@ -105,6 +105,7 @@ dev = [
   "notebook",
   "pre-commit>=3",
   "ruff",
+  "towncrier>=24.8", # release notes tool
 ]
 test = [
   "coverage[toml]>=7",
@@ -126,14 +127,16 @@ docs = [
   "ipython",
   "ipywidgets>=8",
   "nbsphinx>=0.8.1",
-  "scverse-doc[full]>=0.4",
+  "scverse-doc[full]>=0.7",           # links re-exported classes to their documented names
   "scverse-misc[sphinx]>=0.1.2,<0.2",
   "sphinx>=5.3",
   "sphinx-autodoc-annotation",
   "sphinx-autodoc-typehints>=1.10.3",
+  "sphinx-issues>=5.0.1",
   "sphinx-tabs",
   "sphinxcontrib-bibtex>=2.3",
   "sphinxcontrib-spelling>=7.6.2",
+  "towncrier>=24.8",                  # previews unreleased notes on Read the Docs
 ]
 
 [tool.setuptools]
@@ -173,6 +176,8 @@ environments.test-py314 = { features = [ "test", "py314" ], solve-group = "py314
 line-length = 120
 exclude = [
   ".git",
+  # copied from scverse/anndata, keep it the same there and here
+  ".scripts/ci/towncrier_automation.py",
   ".tox",
   "__pycache__",
   "build",
@@ -326,6 +331,26 @@ report.exclude_lines = [
 report.skip_empty = true
 report.show_missing = true
 report.sort = "Miss"
+
+[tool.towncrier]
+name = "squidpy"
+package = "squidpy"
+package_dir = "src"
+directory = "docs/release-notes"
+filename = "docs/release-notes/{version}.md"
+title_format = "(v{version})=\n### {version} {{small}}`{project_date}`"
+issue_format = "{{pr}}`{issue}`"
+single_file = false
+fragment.breaking.name = "Breaking changes"  # add `!` to commit type (e.g. “feature!:”)
+fragment.chore.name = "Miscellaneous changes"
+fragment.docs.name = "Documentation"
+# Valid fragments should be a subset of conventional commit types (except for `breaking`):
+# https://github.com/commitizen/conventional-commit-types/blob/master/index.json
+# style, refactor, test, build, ci: should not go into changelog
+fragment.feat.name = "Features"
+fragment.fix.name = "Bug fixes"
+fragment.perf.name = "Performance"
+fragment.revert.name = "Revert"
 
 [tool.cruft]
 skip = [
