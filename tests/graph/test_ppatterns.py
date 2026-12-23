@@ -41,7 +41,7 @@ def test_spatial_autocorr_seq_par(dummy_adata: AnnData, mode: str):
     assert UNS_KEY in dummy_adata.uns.keys()
     assert "pval_sim_fdr_bh" in df
     assert "pval_norm_fdr_bh" in dummy_adata.uns[UNS_KEY]
-    n_rand = 9 if mode == "moran" else 0  # randomisation columns and the corrected pval_rand
+    n_rand = 10 if mode == "moran" else 0  # randomisation columns and the corrected pval_rand
     assert dummy_adata.uns[UNS_KEY].columns.shape == (4 + n_rand,)
     assert df.columns.shape == (9 + n_rand,)
     # test pval_norm same
@@ -90,7 +90,7 @@ def test_spatial_autocorr_reproducibility(dummy_adata: AnnData, n_jobs: int, mod
     # these pval_norms don't use the seed anyway so the difference is not due to the seed
     np.testing.assert_allclose(df_1["pval_norm"].values, df_2["pval_norm"].values, atol=1e-12)
     np.testing.assert_allclose(df_1["var_norm"].values, df_2["var_norm"].values, atol=1e-12)
-    n_rand = 9 if mode == "moran" else 0
+    n_rand = 10 if mode == "moran" else 0
     assert dummy_adata.uns[UNS_KEY].columns.shape == (4 + n_rand,)
     assert df_2.columns.shape == (9 + n_rand,)
     # test highly variable
@@ -199,7 +199,7 @@ def test_randomisation_moments_match_enumeration() -> None:
         np.testing.assert_allclose(mean, scores.mean(0), rtol=1e-10)
         np.testing.assert_allclose(var, scores.var(0), rtol=1e-10)
         np.testing.assert_allclose(skew, stats.skew(scores), rtol=1e-10)
-        np.testing.assert_allclose(kurt, stats.kurtosis(scores), rtol=1e-9)
+        np.testing.assert_allclose(kurt + 3, stats.kurtosis(scores, fisher=False), rtol=1e-9)
 
 
 def test_pearson3_pval_tails() -> None:
