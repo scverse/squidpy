@@ -357,8 +357,9 @@ def spatial_autocorr(
 # 10 effective observations, and at least 0.25 expected neighbouring pairs among them. Below 0.5 pairs the fit held only
 # down to p = 1e-5 on HD 8 um (10^8 permutations), so p is floored there; a gate of 0.5 would drop 0.8% of real calls.
 _MIN_EFFECTIVE_N, _MIN_NEIGHBOUR_PAIRS = 10, 0.25
-_FLOOR_PAIRS, _P_FLOOR = 0.5, 1e-5
-_JOIN_MID_P = False  # prototype switch: mid-p for the discrete join-count tail
+# Below 10 expected pairs the fitted tail was up to 2x too small at 1e-5 and drifts further below it (single-gene
+# shuffles and spot-shuffled data sets), so smaller p-values are reported as 1e-5.
+_FLOOR_PAIRS, _P_FLOOR = 10, 1e-5
 
 
 def _library_size(adata: AnnData, *, method: str, counts_layer: str | None, layer: str | None) -> NDArrayA:
@@ -476,14 +477,16 @@ def _randomisation_columns(
         )  # fmt: skip
         js[cand] = sel
     mean, chains, tri3 = join_moments(js, minority, n)
-    moments = (np.tile(v, 3) for v in (mean, chains, tri3))
-    upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *moments), 3)
+    moments = (np.tile(v, 4) for v in (mean, chains, tri3))
+    upper, above_next, p_min, above_max = np.split(
+        join_count_sf(np.r_[joins, joins + 1, max_joins, max_joins + 1], *moments), 4
+    )
     # either class clustering means positive autocorrelation; two-tailed takes twice the smaller tail
-    one_sided = (upper + above_next) / 2 if _JOIN_MID_P else upper
-    pj = np.minimum(2 * np.minimum(upper, 1 - above_next), 1.0) if two_tailed else one_sided
+    # one-tailed: mid-p, P(J > joins) + P(J = joins) / 2. The plain tail of this discrete count gave about half the
+    # nominal rate of small p-values on spot-shuffled data; the mid-p stayed at or below it.
+    pj = np.minimum(2 * np.minimum(upper, 1 - above_next), 1.0) if two_tailed else (upper + above_next) / 2
     join_count = cand & (mean <= 20)  # range checked against exact placements
-    if two_tailed:
-        p_min = np.minimum(2 * p_min, 1.0)
+    p_min = np.minimum(2 * p_min, 1.0) if two_tailed else (p_min + above_max) / 2
     out["p_min"] = np.where(join_count, p_min, np.nan)
     out["pval_rand"] = np.where(pearson3, p3, np.where(join_count, pj, np.nan))
     out["test"][pearson3], out["test"][join_count] = "pearson3", "join_count"
