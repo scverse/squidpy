@@ -358,6 +358,7 @@ def spatial_autocorr(
 # down to p = 1e-5 on HD 8 um (10^8 permutations), so p is floored there; a gate of 0.5 would drop 0.8% of real calls.
 _MIN_EFFECTIVE_N, _MIN_NEIGHBOUR_PAIRS = 10, 0.25
 _FLOOR_PAIRS, _P_FLOOR = 0.5, 1e-5
+_JOIN_MID_P = False  # prototype switch: mid-p for the discrete join-count tail
 
 
 def _library_size(adata: AnnData, *, method: str, counts_layer: str | None, layer: str | None) -> NDArrayA:
@@ -478,7 +479,8 @@ def _randomisation_columns(
     moments = (np.tile(v, 3) for v in (mean, chains, tri3))
     upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *moments), 3)
     # either class clustering means positive autocorrelation; two-tailed takes twice the smaller tail
-    pj = np.minimum(2 * np.minimum(upper, 1 - above_next), 1.0) if two_tailed else upper
+    one_sided = (upper + above_next) / 2 if _JOIN_MID_P else upper
+    pj = np.minimum(2 * np.minimum(upper, 1 - above_next), 1.0) if two_tailed else one_sided
     join_count = cand & (mean <= 20)  # range checked against exact placements
     if two_tailed:
         p_min = np.minimum(2 * p_min, 1.0)
