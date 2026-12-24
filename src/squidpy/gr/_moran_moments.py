@@ -82,15 +82,19 @@ def _components(q: tuple[int, ...]) -> tuple[Any, ...] | None:
                     comp.add(y)
                     stack.append(y)
         seen |= comp
-        verts = sorted(comp)
-        out.append(
-            min(
-                tuple(sorted((min(lab[u], lab[v]), max(lab[u], lab[v]), m) for (u, v), m in edges.items() if u in comp))
-                for perm in permutations(range(len(verts)))
-                for lab in [dict(zip(verts, perm, strict=True))]
-            )
-        )
+        lab = {x: i for i, x in enumerate(sorted(comp))}
+        out.append(_canonical(tuple(sorted((lab[u], lab[v], m) for (u, v), m in edges.items() if u in comp))))
     return tuple(sorted(out))
+
+
+@cache
+def _canonical(edges: tuple[tuple[int, int, int], ...]) -> tuple[tuple[int, int, int], ...]:
+    """Smallest relabelling of a connected pattern's ``(u, v, multiplicity)`` edges over all vertex orders."""
+    n_vert = 1 + max(max(u, v) for u, v, _ in edges)
+    return min(
+        tuple(sorted((min(perm[u], perm[v]), max(perm[u], perm[v]), m) for u, v, m in edges))
+        for perm in permutations(range(n_vert))
+    )
 
 
 @cache
