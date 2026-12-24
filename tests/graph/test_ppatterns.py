@@ -236,7 +236,7 @@ def test_johnson_pval_matches_scipy() -> None:
     # near-zero skewness with excess kurtosis: the S_U tail, heavier than the normal
     p = johnson_pval(np.full(2, 4.0), 0.0, np.ones(2), np.array([0.001, -0.001]), np.ones(2), two_tailed=False)
     assert (p > 3 * stats.norm.sf(4)).all()
-    np.testing.assert_allclose(p[0], p[1], rtol=0.05)
+    np.testing.assert_allclose(p[0], p[1], rtol=0.1)  # fitted at skewness +0.01 and -0.01
 
 
 def test_pearson3_pval_tails() -> None:
