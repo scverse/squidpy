@@ -259,16 +259,18 @@ def johnson_pval(
 
     S_U needs more kurtosis than the lognormal with that skewness has; below it, the shifted lognormal (the S_U limit)
     is used, so the tail is never lighter than the lognormal's. With ``two_tailed``, twice the smaller tail. The
-    lognormal's short tail is bounded, so that side, and features with absolute skewness below 0.01, get the normal tail.
+    lognormal's short tail is bounded, so that side gets the normal tail, and so do features with absolute skewness
+    below 0.01 unless their kurtosis calls for S_U.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
-        normal = ~(np.abs(skew) >= 0.01)
-        z = (
-            (score - expected) / np.sqrt(var) * np.where((skew < 0) & ~normal, -1.0, 1.0)
-        )  # mirrored to positive skewness
-        skew2 = np.where(normal, 0.01**2, skew**2)
+        skew2 = np.maximum(
+            np.nan_to_num(skew, nan=0.0) ** 2, 0.01**2
+        )  # near-symmetric laws are fitted at |skew| = 0.01
         w0 = _lognormal_omega(skew2)
-        su = (kurt > (w0**4 + 2 * w0**3 + 3 * w0**2 - 6) * (1 + 1e-6)) & ~normal
+        su = kurt > (w0**4 + 2 * w0**3 + 3 * w0**2 - 6) * (1 + 1e-6)
+        normal = ~(np.abs(skew) >= 0.01) & ~su
+        mirror = np.where((skew < 0) & ~normal, -1.0, 1.0)  # to positive skewness
+        z = (score - expected) / np.sqrt(var) * mirror
         w, c = _johnson_su(skew2, np.where(su, kurt + 3, 4.0))
         sh = np.sqrt((c - 1) / 2)  # sinh(-gamma / delta) > 0
         u = np.sqrt(w) * sh + z * np.sqrt((w - 1) * (w * c + 1) / 2)

@@ -185,14 +185,15 @@ def test_spatial_autocorr_attr(dummy_adata: AnnData, attr: Literal["X", "obs", "
 
 
 def test_randomisation_moments_match_enumeration() -> None:
-    """Exact mean, variance, skewness and kurtosis of Moran's I equal those over all permutations of 7 observations."""
+    """Exact mean, variance, skewness and kurtosis of Moran's I equal those over all permutations of 8 observations
+    (8, so that the pattern of four disjoint edges enters the fourth moment)."""
     rng = np.random.default_rng(0)
-    n = 7
+    n = 8
     w = sp.random(n, n, density=0.5, random_state=1, format="csr")
     w.setdiag(0)
     w.eliminate_zeros()
     w = sp.csr_matrix(sp.diags(1 / np.asarray(w.sum(1)).ravel()) @ w)
-    z = np.column_stack([rng.normal(size=n), [0, 0, 0, 0, 0, 3.0, 1.0], rng.poisson(0.7, n).astype(float)])
+    z = np.column_stack([rng.normal(size=n), [0, 0, 0, 0, 0, 0, 3.0, 1.0], rng.poisson(0.7, n).astype(float)])
     zc = z - z.mean(0)
     scores = np.array(
         [n / w.sum() * (zc[list(p)] * (w @ zc[list(p)])).sum(0) / (zc * zc).sum(0) for p in permutations(range(n))]
@@ -229,9 +230,13 @@ def test_johnson_pval_matches_scipy() -> None:
         stats.norm.sf(3),
     )
     np.testing.assert_allclose(
-        johnson_pval(np.array([3.0]), 0.0, np.ones(1), np.full(1, -0.001), np.full(1, 0.2), two_tailed=False),
+        johnson_pval(np.array([3.0]), 0.0, np.ones(1), np.full(1, -0.001), np.zeros(1), two_tailed=False),
         stats.norm.sf(3),
     )
+    # near-zero skewness with excess kurtosis: the S_U tail, heavier than the normal
+    p = johnson_pval(np.full(2, 4.0), 0.0, np.ones(2), np.array([0.001, -0.001]), np.ones(2), two_tailed=False)
+    assert (p > 3 * stats.norm.sf(4)).all()
+    np.testing.assert_allclose(p[0], p[1], rtol=0.05)
 
 
 def test_pearson3_pval_tails() -> None:
