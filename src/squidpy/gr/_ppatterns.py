@@ -190,6 +190,7 @@ def spatial_autocorr(
 
         - `'var_rand'` - exact variance of `'I'` under randomisation.
         - `'skew_rand'` - exact skewness of `'I'` under randomisation.
+        - `'kurt_rand'` - exact excess kurtosis of `'I'` under randomisation.
         - `'n_eff'` - effective number of observations, ``(sum z^2)^2 / sum z^4``; for a 0/1 feature, about the size of
           its smaller class.
         - `'n_pairs'` - expected number of neighbouring pairs among ``n_eff`` observations placed at random. It says
@@ -198,8 +199,11 @@ def spatial_autocorr(
         - `'pval_rand'` - p-value without permutations, for positive autocorrelation (``P(I >= observed)``) or, with
           ``two_tailed``, for either direction. Unlike `'pval_norm'`, the one-tailed value does not switch to the lower
           tail when `'I'` is below its expectation. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
-          `'pearson3'`) it comes from a Pearson type III law with the exact randomisation mean, variance and skewness,
-          floored at 1e-5 where ``n_pairs < 0.5``, below which the fit is not accurate.
+          `'moments'`) it comes from a Johnson S_U law matched to the exact randomisation mean, variance, skewness
+          and kurtosis, or from a shifted lognormal where the kurtosis is too small for S_U. Against permutations this
+          tail stayed within 1.5 times the nominal rate down to 1e-4. Where ``n_pairs < 10`` it is not accurate
+          below that, so the p-value is floored at 1e-5 there: such features are tied at the floor and cannot be
+          ranked by it.
           Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
           pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
@@ -209,7 +213,7 @@ def spatial_autocorr(
           chance follows its library size, ``1 - exp(-c * total_counts)`` scaled to the observed count; otherwise
           deep observations, which cluster, would make depth look like spatial structure.
         - `'p_min'` - lower bound on the smallest join-count p-value the feature could reach with its class size.
-        - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'pearson3'`. A feature that is not testable was
+        - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'moments'`. A feature that is not testable was
           observed too rarely to be called spatial on this graph at any arrangement.
 
     If ``n_perms != None``, additionally returns the following columns:
@@ -449,14 +453,14 @@ def _randomisation_columns(
     adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
     pair_rate = adj.nnz / (n * (n - 1))  # chance that two random observations are neighbours
     out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
-    pearson3 = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
-    p3 = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed=two_tailed)
-    p3 = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(p3, _P_FLOOR), p3)
+    by_moments = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
+    pm = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed=two_tailed)
+    pm = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(pm, _P_FLOOR), pm)
 
     # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
     m, joins, degsum = sums[:, 9], sums[:, 10], sums[:, 11]
     minority = np.minimum(m, n - m)
-    cand = ~pearson3 & (minority > 0) & np.isfinite(score)
+    cand = ~by_moments & (minority > 0) & np.isfinite(score)
     # pairs among zeros = all pairs - pairs touching a nonzero observation
     joins = np.where(m > n / 2, adj.nnz / 2 - degsum + joins, joins)
     deg = np.diff(adj.indptr)
@@ -477,17 +481,17 @@ def _randomisation_columns(
         )  # fmt: skip
         js[cand] = sel
     mean, chains, tri3 = join_moments(js, minority, n)
-    moments = (np.tile(v, 3) for v in (mean, chains, tri3))
-    upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *moments), 3)
+    tiled = (np.tile(v, 3) for v in (mean, chains, tri3))
+    upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *tiled), 3)
     # either class clustering means positive autocorrelation; two-tailed takes twice the smaller tail
     pj = np.minimum(2 * np.minimum(upper, 1 - above_next), 1.0) if two_tailed else upper
     join_count = cand & (mean <= 20)  # range checked against exact placements
     if two_tailed:
         p_min = np.minimum(2 * p_min, 1.0)
     out["p_min"] = np.where(join_count, p_min, np.nan)
-    out["pval_rand"] = np.where(pearson3, p3, np.where(join_count, pj, np.nan))
-    out["test"][pearson3], out["test"][join_count] = "pearson3", "join_count"
-    out["testable"] = pearson3 | (out["p_min"] <= 0.05)
+    out["pval_rand"] = np.where(by_moments, pm, np.where(join_count, pj, np.nan))
+    out["test"][by_moments], out["test"][join_count] = "moments", "join_count"
+    out["testable"] = by_moments | (out["p_min"] <= 0.05)
     return out
 
 

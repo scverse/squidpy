@@ -1,4 +1,4 @@
-"""Exact randomisation moments of Moran's I and the Pearson type III p-value built on them.
+"""Exact randomisation moments of Moran's I and the Johnson S_U p-value built on them.
 
 Under randomisation the denominator of Moran's I is fixed, and its numerator is a quadratic assignment statistic
 ``sum_ij a_ij z_pi(i) z_pi(j)`` with ``A = (W + W') / 2`` (zero diagonal) and ``pi`` a uniform random permutation. Its k-th
@@ -6,8 +6,8 @@ raw moment is a sum over the set partitions of the ``2k`` index positions: the s
 equality pattern, times the same sum for ``z z'``, divided by ``n (n - 1) ... (n - m + 1)`` for ``m`` distinct indices
 (Mielke 1979; Hubert 1987). Exact-pattern sums follow from unrestricted ones by Moebius inversion on the partition lattice.
 For ``z z'`` the unrestricted sums are products of power sums ``sum z^s``, so each graph reduces to a few coefficients and
-each feature costs O(nnz). For A they are contractions of at most three edges, all O(nnz) except the triangle term, which
-is O(nnz * degree).
+each feature costs O(nnz). For A they are sums over patterns of at most four edges (trees, triangles with an extra edge,
+the 4-cycle), all O(nnz) except the triangle and 4-cycle terms, which are O(nnz * degree).
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ __all__ = [
     "join_moments",
     "lib_pairs",
     "moments_from_power_sums",
-    "pearson3_pval",
     "run_tasks",
     "triangles",
 ]
@@ -197,22 +196,6 @@ def moments_from_power_sums(
         kurt = (m4 - 4 * m1 * m3 + 6 * m1**2 * m2 - 3 * m1**4) / var**2 - 3
         n_eff = n**2 / p[4]
     return m1, var, skew, kurt, n_eff
-
-
-def pearson3_pval(score: NDArrayA, expected: float, var: NDArrayA, skew: NDArrayA, two_tailed: bool) -> NDArrayA:
-    """P(I >= score) under a Pearson type III (gamma) law with the given mean, variance and skewness.
-
-    With ``two_tailed``, twice the smaller tail. The gamma's short tail is bounded, so that side, and features with
-    absolute skewness below 0.01, get the normal tail.
-    """
-    z = (score - expected) / np.sqrt(var)
-    shape = 4.0 / np.maximum(np.abs(skew), 0.01) ** 2
-    normal = np.abs(skew) < 0.01
-    if not two_tailed:  # the upper tail is the gamma's long side only for positive skew
-        return np.where(normal | (skew < 0), stats.norm.sf(z), stats.gamma.sf(z * np.sqrt(shape) + shape, shape))
-    gamma_side = (z * skew > 0) & ~normal
-    p = np.where(gamma_side, stats.gamma.sf(np.abs(z) * np.sqrt(shape) + shape, shape), stats.norm.sf(np.abs(z)))
-    return np.minimum(2 * p, 1.0)
 
 
 def _lognormal_omega(skew2: NDArrayA) -> NDArrayA:

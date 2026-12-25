@@ -19,7 +19,6 @@ from squidpy.gr._moran_moments import (
     johnson_pval,
     join_count_sf,
     moments_from_power_sums,
-    pearson3_pval,
 )
 from squidpy.gr._ppatterns import _find_min_max, _moran_sums, _occur_count
 
@@ -239,19 +238,6 @@ def test_johnson_pval_matches_scipy() -> None:
     np.testing.assert_allclose(p[0], p[1], rtol=0.1)  # fitted at skewness +0.01 and -0.01
 
 
-def test_pearson3_pval_tails() -> None:
-    """One-tailed is P(I >= score) from the gamma; two-tailed doubles the smaller tail, normal on the bounded side."""
-    k = 4 / 9  # skewness 3
-    p = pearson3_pval(np.array([-2.0, 2.0]), 0.0, np.ones(2), np.full(2, 3.0), two_tailed=False)
-    np.testing.assert_allclose(p, stats.gamma.sf(np.array([-2.0, 2.0]) * np.sqrt(k) + k, k))
-    p2 = pearson3_pval(np.array([-2.0, 2.0]), 0.0, np.ones(2), np.full(2, 3.0), two_tailed=True)
-    np.testing.assert_allclose(p2, [2 * stats.norm.sf(2), 2 * stats.gamma.sf(2 * np.sqrt(k) + k, k)])
-    # negative skew: the upper tail is the gamma's bounded side, so normal (the gamma gives 0 beyond z = 2 / |skew|)
-    np.testing.assert_allclose(
-        pearson3_pval(np.array([4.0]), 0.0, np.ones(1), np.full(1, -0.5), False), stats.norm.sf(4)
-    )
-
-
 def test_join_count_sf_tiny_tail() -> None:
     """Tails far below 1e-16 stay positive (Poisson with mean 0.01: P(J >= 8) = 0.01^8 / 8! e^-0.01 to first order)."""
     p = join_count_sf(np.array([8]), np.array([0.01]), np.zeros(1), np.zeros(1))
@@ -278,20 +264,20 @@ def test_spatial_autocorr_degenerate_inputs(dummy_adata: AnnData) -> None:
 
 
 def test_spatial_autocorr_sparse_features(dummy_adata: AnnData) -> None:
-    """Sparse 0/1 features get the join-count p-value on their smaller class, dense ones Pearson III."""
+    """Sparse 0/1 features get the join-count p-value on their smaller class, dense ones the moment-based p."""
     dummy_adata.X[:, :2] = 1.0
     dummy_adata.X[:195, 0] = 0  # 5 ones
     dummy_adata.X[:5, 1] = 0  # 5 zeros
     df = spatial_autocorr(dummy_adata, mode="moran", copy=True)
     assert (df.loc[["0", "1"], "test"] == "join_count").all()
-    assert (df.drop(index=["0", "1"])["test"] == "pearson3").all()
+    assert (df.drop(index=["0", "1"])["test"] == "moments").all()
     assert df["pval_rand"].between(0, 1).all()
     np.testing.assert_allclose(df.loc["0", "p_min"], df.loc["1", "p_min"])  # same class size, same graph
     assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True)["pval_rand_fdr_bh"].notna().all()
 
 
 def test_spatial_autocorr_pval_floor(dummy_adata: AnnData, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pearson III p is floored at 1e-5 below _FLOOR_PAIRS neighbouring pairs."""
+    """the moment-based p p is floored at 1e-5 below _FLOOR_PAIRS neighbouring pairs."""
     dummy_adata.X[:, 0] = dummy_adata.obsm[Key.obsm.spatial][:, 0]  # smooth gradient, p far below 1e-5
     assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True).at["0", "pval_rand"] < 1e-5
     monkeypatch.setattr("squidpy.gr._ppatterns._FLOOR_PAIRS", np.inf)
