@@ -75,13 +75,13 @@ class TestCalculateImageFeatures:
 
     # --- Basic functionality ---
 
-    def test_skimage_morphology_inplace(self, sdata_synthetic):
+    def test_inplace_stores_table(self, sdata_synthetic):
         """Inplace stores AnnData in sdata.tables."""
         sq.experimental.im.calculate_image_features(
             sdata_synthetic,
             image_key="test_img",
             labels_key="test_labels",
-            features=["skimage:morphology"],
+            features=["cp_measure:sizeshape"],
             key_added="morphology",
             inplace=True,
         )
@@ -95,47 +95,7 @@ class TestCalculateImageFeatures:
         assert "region" in adata.obs
         assert "label_id" in adata.obs
 
-    def test_not_inplace_returns_anndata(self, sdata_synthetic):
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["skimage:morphology"],
-            inplace=False,
-            drop_constant_features=False,
-        )
-        assert isinstance(result, ad.AnnData)
-        assert result.n_obs > 0
-        assert result.n_vars > 0
-        assert "area" in result.var_names
-
     # --- Feature sources ---
-    # (the single-property `== ["area"]` contract is covered by the bare-string and
-    # morphology-only tests below.)
-
-    def test_skimage_intensity(self, sdata_synthetic):
-        """skimage:intensity produces per-channel intensity features."""
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["skimage:intensity"],
-            inplace=False,
-        )
-        assert result.n_vars > 0
-        assert any("_" in col for col in result.var_names)
-
-    def test_skimage_intensity_single_property(self, sdata_synthetic):
-        """Fine-grained: only intensity_mean per channel."""
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["skimage:intensity:intensity_mean"],
-            inplace=False,
-        )
-        assert all(col.startswith("intensity_mean_") for col in result.var_names)
-        assert not any(col.startswith("intensity_max") for col in result.var_names)
 
     def test_cpmeasure_sizeshape(self, sdata_synthetic):
         """cp_measure:sizeshape yields cp_measure shape columns (CellProfiler names)."""
@@ -163,8 +123,8 @@ class TestCalculateImageFeatures:
         # cp_measure suffixes intensity columns with the positional channel index.
         assert any("Intensity_MeanIntensity__0" in c for c in result.var_names)
 
-    def test_features_none_runs_all_backends(self, sdata_synthetic):
-        """features=None computes cp_measure + skimage + squidpy together."""
+    def test_features_none_is_cp_measure_default(self, sdata_synthetic):
+        """features=None computes cp_measure's default set and no squidpy-native features."""
         result = sq.experimental.im.calculate_image_features(
             sdata_synthetic,
             image_key="test_img",
@@ -175,10 +135,8 @@ class TestCalculateImageFeatures:
         )
         cols = list(result.var_names)
         assert "Area" in cols  # cp_measure sizeshape
-        assert "feret_diameter_max" in cols  # skimage-only morphology (kept)
-        assert any(c.startswith("summary_mean") for c in cols)  # squidpy
-        # cp:sizeshape covers skimage morphology, so the redundant skimage copy is deduped.
-        assert "area" not in cols
+        assert "Intensity_MeanIntensity__0" in cols  # cp_measure intensity
+        assert not any(c.startswith(("summary_", "texture_", "histogram_")) for c in cols)  # squidpy
 
     def test_features_none_without_image_raises(self, sdata_synthetic):
         """features=None needs pixels; without image_key it raises a clear error."""
@@ -189,45 +147,6 @@ class TestCalculateImageFeatures:
                 features=None,
                 inplace=False,
             )
-
-    def test_skimage_morphology_deduped_against_cp_sizeshape(self, sdata_synthetic):
-        """A skimage morphology prop that cp:sizeshape reproduces is dropped (cp wins)."""
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["cp_measure:sizeshape", "skimage:morphology:area"],
-            inplace=False,
-            drop_constant_features=False,
-        )
-        cols = list(result.var_names)
-        assert "Area" in cols  # cp_measure keeps it
-        assert "area" not in cols  # redundant skimage copy dropped
-        assert len(cols) == len(set(cols))
-
-    def test_skimage_only_morphology_prop_survives_dedup(self, sdata_synthetic):
-        """skimage-only props (no cp:sizeshape twin) are kept alongside cp."""
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["cp_measure:sizeshape", "skimage:morphology:feret_diameter_max"],
-            inplace=False,
-            drop_constant_features=False,
-        )
-        assert "feret_diameter_max" in result.var_names  # cp:sizeshape has no identical twin
-
-    def test_no_dedup_without_cp_sizeshape(self, sdata_synthetic):
-        """cp without sizeshape does not trigger morphology dedup."""
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["cp_measure:intensity", "skimage:morphology:area"],
-            inplace=False,
-            drop_constant_features=False,
-        )
-        assert "area" in result.var_names  # cp:intensity does not compute shape
 
     def test_squidpy_summary(self, sdata_synthetic):
         result = sq.experimental.im.calculate_image_features(
@@ -275,7 +194,7 @@ class TestCalculateImageFeatures:
                 sdata_synthetic,
                 image_key="nonexistent",
                 labels_key="test_labels",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
             )
 
     def test_invalid_labels_key(self, sdata_synthetic):
@@ -284,7 +203,7 @@ class TestCalculateImageFeatures:
                 sdata_synthetic,
                 image_key="test_img",
                 labels_key="nonexistent",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
             )
 
     def test_both_labels_and_shapes_error(self, sdata_synthetic):
@@ -294,7 +213,7 @@ class TestCalculateImageFeatures:
                 image_key="test_img",
                 labels_key="test_labels",
                 shapes_key="fake",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
             )
 
     def test_missing_labels_and_shapes(self, sdata_synthetic):
@@ -302,32 +221,22 @@ class TestCalculateImageFeatures:
             sq.experimental.im.calculate_image_features(
                 sdata_synthetic,
                 image_key="test_img",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
             )
 
-    def test_invalid_feature(self, sdata_synthetic):
+    # the skimage flags were removed: they raise like any unknown flag
+    @pytest.mark.parametrize("feature", ["nonexistent:measurement", "skimage:morphology", "skimage:intensity"])
+    def test_invalid_feature(self, sdata_synthetic, feature):
         with pytest.raises(ValueError, match="Unknown feature") as excinfo:
             sq.experimental.im.calculate_image_features(
                 sdata_synthetic,
                 image_key="test_img",
                 labels_key="test_labels",
-                features=["nonexistent:measurement"],
+                features=[feature],
             )
         # All real feature groups are advertised in the unknown-feature error.
         assert "cp_measure:intensity" in str(excinfo.value)
         assert "squidpy:summary" in str(excinfo.value)
-
-    def test_mixed_group_and_fine_grained_raises(self, sdata_synthetic):
-        """Mixing 'skimage:morphology' (all props) with 'skimage:morphology:area' (one prop)
-        is ambiguous; raise rather than silently take one or the other."""
-        with pytest.raises(ValueError, match="ambiguous"):
-            sq.experimental.im.calculate_image_features(
-                sdata_synthetic,
-                image_key="test_img",
-                labels_key="test_labels",
-                features=["skimage:morphology", "skimage:morphology:area"],
-                inplace=False,
-            )
 
     def test_no_valid_features(self, sdata_synthetic):
         with pytest.raises(ValueError, match="No features requested"):
@@ -361,7 +270,7 @@ class TestCalculateImageFeatures:
                 sdata,
                 image_key="img",
                 labels_key="lbl",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
                 align_mode="strict",
                 inplace=False,
             )
@@ -384,7 +293,7 @@ class TestCalculateImageFeatures:
             sdata,
             image_key="img",
             labels_key="lbl",
-            features=["skimage:morphology"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
         assert result.n_obs == 1
@@ -397,7 +306,7 @@ class TestCalculateImageFeatures:
             sdata_synthetic,
             image_key="test_img",
             labels_key="test_labels",
-            features=["skimage:intensity:intensity_mean"],
+            features=["cp_measure:intensity"],
             inplace=False,
         )
         # Image2DModel.parse converts channel coords to integers [0,1,2]
@@ -406,13 +315,13 @@ class TestCalculateImageFeatures:
             image_key="test_img",
             labels_key="test_labels",
             channels=["0"],
-            features=["skimage:intensity:intensity_mean"],
+            features=["cp_measure:intensity"],
             inplace=False,
         )
-        # All channels -> 3 columns; one channel -> 1 column
-        assert result_all.n_vars == 3
-        assert result_one.n_vars == 1
-        assert "intensity_mean__0" in result_one.var_names
+        # Every intensity column ends in "__<channel>".
+        assert {c.rsplit("__", 1)[1] for c in result_all.var_names} == {"0", "1", "2"}
+        assert {c.rsplit("__", 1)[1] for c in result_one.var_names} == {"0"}
+        assert "Intensity_MeanIntensity__0" in result_one.var_names
 
     def test_channel_selection_rejects_int(self, sdata_synthetic):
         """Integer channel indices are no longer accepted -- names only."""
@@ -433,7 +342,7 @@ class TestCalculateImageFeatures:
                 image_key="test_img",
                 labels_key="test_labels",
                 channels=["DAPI"],
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
             )
 
     # --- Tiled vs non-tiled equivalence ---
@@ -441,7 +350,7 @@ class TestCalculateImageFeatures:
     @pytest.mark.parametrize(
         "features",
         [
-            ["skimage:morphology", "squidpy:summary"],
+            ["cp_measure:sizeshape", "squidpy:summary"],
             ["cp_measure:sizeshape", "cp_measure:intensity", "cp_measure:radial"],
         ],
     )
@@ -510,34 +419,12 @@ class TestCalculateImageFeatures:
             sdata,
             image_key="img",
             labels_key="lbl",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             tile_size=100,
             inplace=False,
             drop_constant_features=False,
         )
-        np.testing.assert_array_equal(result[["1", "2"], "area"].X.ravel(), [(labels == 1).sum(), 400])
-
-    # --- Parallelization ---
-
-    def test_n_jobs_produces_same_result(self, sdata_synthetic):
-        """n_jobs>1 (a real LocalCluster) produces the same result as serial."""
-        # tile_size < image forces >1 tile so n_jobs=2 actually forks worker
-        # processes (the default tile_size yields a single tile -> serial path).
-        kw = {
-            "image_key": "test_img",
-            "labels_key": "test_labels",
-            "features": ["skimage:morphology:area"],
-            "tile_size": 64,
-            "inplace": False,
-        }
-        result_seq = sq.experimental.im.calculate_image_features(sdata_synthetic, n_jobs=1, **kw)
-        result_par = sq.experimental.im.calculate_image_features(sdata_synthetic, n_jobs=2, **kw)
-
-        assert result_seq.n_obs == result_par.n_obs
-        np.testing.assert_array_equal(
-            result_seq.X[np.argsort(result_seq.obs["label_id"].values)],
-            result_par.X[np.argsort(result_par.obs["label_id"].values)],
-        )
+        np.testing.assert_array_equal(result[["1", "2"], "Area"].X.ravel(), [(labels == 1).sum(), 400])
 
 
 # ---------------------------------------------------------------------------
@@ -620,7 +507,7 @@ class TestBehaviouralRegressions:
                 sdata_synthetic,
                 image_key="test_img",
                 labels_key="test_labels",
-                features=["skimage:intensity"],
+                features=["cp_measure:intensity"],
                 inplace=False,
             )
         assert any("positional channel names" in r.getMessage() for r in recs)
@@ -640,7 +527,7 @@ class TestBehaviouralRegressions:
             sdata_synthetic,
             image_key="test_img",
             labels_key="test_labels",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
         assert list(adata.obs_names) == [str(i) for i in adata.obs["label_id"]]
@@ -671,7 +558,7 @@ class TestBehaviouralRegressions:
             sdata,
             image_key="img",
             labels_key="lbl",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=True,
             key_added="morphology",
         )
@@ -689,7 +576,7 @@ class TestBehaviouralRegressions:
             sdata,
             image_key="img",
             labels_key="lbl",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
         observed = set(adata.obs["label_id"].astype(int).tolist())
@@ -697,12 +584,12 @@ class TestBehaviouralRegressions:
 
 
 # ---------------------------------------------------------------------------
-# Feature-string parsing: accepted scalar form + contract error messages
+# Feature-string parsing: accepted scalar form
 # ---------------------------------------------------------------------------
 
 
 class TestFeatureParsing:
-    """Parsing of the ``features`` argument and its error contract."""
+    """Parsing of the ``features`` argument."""
 
     def test_features_as_bare_string(self, sdata_synthetic):
         """A single feature may be passed as a string, not just a list."""
@@ -710,32 +597,11 @@ class TestFeatureParsing:
             sdata_synthetic,
             image_key="test_img",
             labels_key="test_labels",
-            features="skimage:morphology:area",
+            features="cp_measure:sizeshape",
             inplace=False,
             drop_constant_features=False,
         )
-        assert list(result.var_names) == ["area"]
-
-    @pytest.mark.parametrize(
-        ("features", "match"),
-        [
-            # group flag after a fine-grained prop of the same group.
-            (["skimage:morphology:area", "skimage:morphology"], "ambiguous"),
-            (["skimage:intensity:intensity_mean", "skimage:intensity"], "ambiguous"),
-            # unknown fine-grained property names, per group.
-            (["skimage:morphology:bogus"], "Unknown skimage morphology property"),
-            (["skimage:intensity:bogus"], "Unknown skimage intensity property"),
-        ],
-    )
-    def test_parse_errors(self, sdata_synthetic, features, match):
-        with pytest.raises(ValueError, match=match):
-            sq.experimental.im.calculate_image_features(
-                sdata_synthetic,
-                image_key="test_img",
-                labels_key="test_labels",
-                features=features,
-                inplace=False,
-            )
+        assert "Area" in result.var_names
 
 
 # ---------------------------------------------------------------------------
@@ -780,7 +646,7 @@ class TestShapesInput:
             sdata,
             image_key="test_img",
             shapes_key="cells",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
         # One row per polygon; region attr points at the shapes element.
@@ -791,7 +657,7 @@ class TestShapesInput:
         # equals itself.
         observed_area = {
             int(lid): float(ar)
-            for lid, ar in zip(adata.obs["label_id"].values, adata[:, "area"].X.ravel(), strict=True)
+            for lid, ar in zip(adata.obs["label_id"].values, adata[:, "Area"].X.ravel(), strict=True)
         }
         assert observed_area == expected_area
 
@@ -801,7 +667,7 @@ class TestShapesInput:
                 sdata_synthetic,
                 image_key="test_img",
                 shapes_key="nope",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
                 inplace=False,
             )
 
@@ -820,7 +686,7 @@ def test_all_zero_labels_raises(sdata_synthetic):
             sdata_synthetic,
             image_key="test_img",
             labels_key="empty",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
 
@@ -869,27 +735,29 @@ def test_texture_on_constant_channel():
 
 def test_drop_constant_features(sdata_synthetic):
     """Constant columns are dropped by default (with a warning) and kept when disabled."""
-    # sdata_synthetic has uniform 30x30 cells, so 'area' is constant across cells.
+    # sdata_synthetic has uniform 30x30 cells, so 'Area' is constant across cells; their positions are not.
     with capture_logs() as recs:
         dropped = sq.experimental.im.calculate_image_features(
             sdata_synthetic,
             image_key="test_img",
             labels_key="test_labels",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
     assert any("constant feature" in r.getMessage() for r in recs)
-    assert dropped.n_vars == 0  # the only feature was constant -> empty table
+    assert "Area" not in dropped.var_names
+    assert "Center_X" in dropped.var_names
 
     kept = sq.experimental.im.calculate_image_features(
         sdata_synthetic,
         image_key="test_img",
         labels_key="test_labels",
-        features=["skimage:morphology:area"],
+        features=["cp_measure:sizeshape"],
         inplace=False,
         drop_constant_features=False,
     )
-    assert list(kept.var_names) == ["area"]
+    assert "Area" in kept.var_names
+    assert kept.n_vars > dropped.n_vars
 
 
 # ---------------------------------------------------------------------------
@@ -928,7 +796,7 @@ class TestMultiscale:
                 sdata,
                 image_key="img",
                 labels_key="lbl",
-                features=["skimage:morphology:area"],
+                features=["cp_measure:sizeshape"],
                 inplace=False,
             )
 
@@ -939,7 +807,7 @@ class TestMultiscale:
                 sdata,
                 image_key="img",
                 labels_key="lbl",
-                features=["skimage:morphology:area"],
+                features=["cp_measure:sizeshape"],
                 inplace=False,
             )
 
@@ -950,7 +818,7 @@ class TestMultiscale:
             image_key="img",
             labels_key="lbl",
             scale="scale0",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
             drop_constant_features=False,
         )
@@ -959,7 +827,7 @@ class TestMultiscale:
         # give area ~225) and that no cell was silently dropped.
         assert adata.n_obs == 16
         assert set(adata.obs["label_id"].astype(int)) == set(range(1, 17))
-        np.testing.assert_array_equal(adata[:, "area"].X.ravel(), np.full(16, 900.0))
+        np.testing.assert_array_equal(adata[:, "Area"].X.ravel(), np.full(16, 900.0))
 
     def test_multiscale_keeps_cells_absent_from_coarse_scales(self):
         """Cells too small to survive downsampling are still featurized at the requested scale."""
@@ -973,7 +841,7 @@ class TestMultiscale:
             sdata,
             labels_key="lbl",
             scale="scale0",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
             drop_constant_features=False,
         )
@@ -987,7 +855,7 @@ class TestMultiscale:
                 image_key="img",
                 labels_key="lbl",
                 scale="scale9",
-                features=["skimage:morphology:area"],
+                features=["cp_measure:sizeshape"],
                 inplace=False,
             )
 
@@ -1013,38 +881,38 @@ def test_shapes_rasterize_failure_raises():
             sdata,
             image_key="img",
             shapes_key="cells",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
 
 
 # ---------------------------------------------------------------------------
-# Optional image_key: morphology needs only the labels
+# Optional image_key: cp_measure's shape groups need only the labels
 # ---------------------------------------------------------------------------
 
 
 class TestOptionalImage:
-    """`image_key` is required only for intensity / squidpy features."""
+    """`image_key` is required only for per-channel features."""
 
-    def test_morphology_only_without_image(self, sdata_synthetic):
-        """skimage:morphology runs from the labels alone, no image_key."""
+    def test_sizeshape_without_image(self, sdata_synthetic):
+        """cp_measure:sizeshape runs from the labels alone, no image_key."""
         result = sq.experimental.im.calculate_image_features(
             sdata_synthetic,
             labels_key="test_labels",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
             drop_constant_features=False,
         )
-        assert isinstance(result, ad.AnnData)
-        assert result.n_obs > 0
-        assert list(result.var_names) == ["area"]
+        assert set(result.obs["label_id"].astype(int)) == set(range(1, 17))
+        np.testing.assert_array_equal(result[:, "Area"].X.ravel(), 900.0)
+        assert not any("__" in c for c in result.var_names)  # no per-channel columns
 
-    def test_morphology_only_without_image_parallel(self, sdata_synthetic):
+    def test_sizeshape_without_image_parallel(self, sdata_synthetic):
         """The no-image path also works under threaded tile dispatch."""
         result = sq.experimental.im.calculate_image_features(
             sdata_synthetic,
             labels_key="test_labels",
-            features=["skimage:morphology:area"],
+            features=["cp_measure:sizeshape"],
             tile_size=100,  # >1 tile on the 200x200 grid
             n_jobs=2,
             inplace=False,
@@ -1054,15 +922,15 @@ class TestOptionalImage:
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"features": ["skimage:intensity"]}, r"require pixel data.*image_key"),
+            ({"features": ["cp_measure:intensity"]}, r"require pixel data.*image_key"),
             # mixed request: the error must name the offending (intensity) flag
-            ({"features": ["skimage:morphology", "skimage:intensity"]}, "skimage:intensity"),
+            ({"features": ["cp_measure:sizeshape", "cp_measure:intensity"]}, "cp_measure:intensity"),
             ({"features": ["squidpy:summary"]}, "squidpy:summary"),
-            ({"features": ["skimage:morphology:area"], "channels": ["R"]}, "`channels` selection requires `image_key`"),
+            ({"features": ["cp_measure:sizeshape"], "channels": ["R"]}, "`channels` selection requires `image_key`"),
         ],
     )
     def test_requires_image_key_raises(self, sdata_synthetic, kwargs, match):
-        """Intensity / squidpy features and channel selection need image_key."""
+        """Per-channel features and channel selection need image_key."""
         with pytest.raises(ValueError, match=match):
             sq.experimental.im.calculate_image_features(
                 sdata_synthetic, labels_key="test_labels", inplace=False, **kwargs
@@ -1080,7 +948,7 @@ class TestOptionalImage:
             sq.experimental.im.calculate_image_features(
                 sdata,
                 shapes_key="cells",
-                features=["skimage:morphology:area"],
+                features=["cp_measure:sizeshape"],
                 inplace=False,
             )
 
@@ -1096,7 +964,7 @@ class TestAlignment:
             image_key="img",
             labels_key="lbl",
             scale="scale0" if multiscale else None,
-            features=["skimage:morphology"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
         )
         assert result.n_obs > 0
@@ -1108,7 +976,7 @@ class TestAlignment:
                 sdata,
                 image_key="img",
                 labels_key="lbl",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
                 align_mode="rasterize",
                 inplace=False,
             )
@@ -1124,7 +992,7 @@ class TestAlignment:
                 sdata,
                 image_key="img",
                 labels_key="lbl",
-                features=["skimage:morphology:area"],
+                features=["cp_measure:sizeshape"],
                 inplace=False,
                 drop_constant_features=False,
             )
@@ -1132,7 +1000,7 @@ class TestAlignment:
         # Dropped cells (outside + partial) leave the output; every survivor is
         # fully inside the overlap, so its area is untruncated (cells are 25x25).
         assert 0 < result.n_obs < n_cells
-        np.testing.assert_array_equal(result[:, "area"].X.ravel(), 625.0)
+        np.testing.assert_array_equal(result[:, "Area"].X.ravel(), 625.0)
 
     def test_positions_in_labels_pixel_frame(self):
         """Centroids are reported in the labels' own pixel grid, not the cropped overlap."""
@@ -1143,14 +1011,14 @@ class TestAlignment:
             sdata,
             image_key="img",
             labels_key="lbl",
-            features=["skimage:morphology:centroid"],
+            features=["cp_measure:sizeshape"],
             inplace=False,
             drop_constant_features=False,
         )
         assert result.n_obs > 0
         for lid in result.obs["label_id"].astype(int):
             ys, xs = np.nonzero(labels == lid)
-            np.testing.assert_allclose(result[str(lid), ["centroid-0", "centroid-1"]].X.ravel(), [ys.mean(), xs.mean()])
+            np.testing.assert_allclose(result[str(lid), ["Center_Y", "Center_X"]].X.ravel(), [ys.mean(), xs.mean()])
 
     def test_multiscale_rasterize_raises(self):
         sdata = _toy_sdata(labels_scale=(1.3, 1.3), multiscale=True)
@@ -1160,7 +1028,7 @@ class TestAlignment:
                 image_key="img",
                 labels_key="lbl",
                 scale="scale0",
-                features=["skimage:morphology"],
+                features=["cp_measure:sizeshape"],
                 align_mode="rasterize",
                 inplace=False,
             )
@@ -1290,7 +1158,7 @@ class TestParallelEngine:
         kw = {
             "image_key": "test_img",
             "labels_key": "test_labels",
-            "features": ["cp_measure:sizeshape", "skimage:morphology:area"],
+            "features": ["cp_measure:sizeshape"],
             "tile_size": 64,
             "inplace": False,
         }
@@ -1307,7 +1175,7 @@ class TestParallelEngine:
         kw = {
             "image_key": "img",
             "labels_key": "lbl",
-            "features": ["skimage:morphology:area"],
+            "features": ["cp_measure:sizeshape"],
             "align_mode": "rasterize",
             "tile_size": 64,
             "inplace": False,

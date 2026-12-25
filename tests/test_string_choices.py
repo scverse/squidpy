@@ -207,7 +207,7 @@ _CASES = {
             _rgb_sdata(),
             image_key="img",
             labels_key="img_tissue",
-            features=["skimage:morphology"],
+            features=["cp_measure:sizeshape"],
             align_mode=v,
             inplace=False,
         ),

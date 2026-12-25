@@ -1,15 +1,14 @@
 """Experimental feature extraction module.
 
-Extracts per-cell features from segmentation masks using cp_measure,
-scikit-image ``regionprops``, and squidpy-specific metrics (summary
-statistics, GLCM texture, intensity histograms).  Large images are
-automatically tiled so that each tile is processed independently.
+Extracts per-cell features from segmentation masks using cp_measure and
+squidpy-specific metrics (summary statistics, GLCM texture, intensity
+histograms).  Large images are automatically tiled so that each tile is
+processed independently.
 """
 
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 import anndata as ad
@@ -38,45 +37,6 @@ from squidpy.experimental.im._tiling import (
 )
 
 __all__ = ["calculate_image_features"]
-
-# ---------------------------------------------------------------------------
-# Skimage property sets
-# ---------------------------------------------------------------------------
-
-_MASK_PROPS = frozenset(
-    {
-        "area",
-        "area_filled",
-        "area_convex",
-        "axis_major_length",
-        "axis_minor_length",
-        "eccentricity",
-        "equivalent_diameter_area",
-        "extent",
-        "feret_diameter_max",
-        "solidity",
-        "euler_number",
-        "centroid",
-        "centroid_local",
-        "perimeter",
-        "perimeter_crofton",
-        "inertia_tensor",
-        "inertia_tensor_eigvals",
-    }
-)
-_INTENSITY_PROPS = frozenset(
-    {
-        "intensity_max",
-        "intensity_mean",
-        "intensity_min",
-        "intensity_std",
-    }
-)
-
-# skimage morphology props without a twin in cp_measure's default ``sizeshape`` columns: local centroid,
-# skimage's feret, and the inertia tensor, which cp_measure >=0.5 computes only with ``calculate_advanced``.
-# The other _MASK_PROPS are dropped from skimage when a request also computes cp:sizeshape.
-_SKIMAGE_MORPH_ONLY = frozenset({"centroid_local", "feret_diameter_max", "inertia_tensor", "inertia_tensor_eigvals"})
 
 # squidpy-native texture/histogram tuning.
 _GLCM_LEVELS = 32  # gray levels for the GLCM: balances texture resolution vs matrix sparsity
@@ -118,168 +78,8 @@ _GRANULARITY_PAD = 256
 # cp_measure correlation features need >=2 channels (they correlate channel pairs).
 _CP_CORRELATION_KEYS = frozenset(_CPMEASURE_FLAGS["cp_measure:correlation"])
 
-# All known top-level feature group names (used for validation).
-_ALL_FEATURES = (
-    set(_CPMEASURE_FLAGS)
-    | {"skimage:morphology", "skimage:intensity"}
-    | {"squidpy:summary", "squidpy:texture", "squidpy:histogram"}
-)
-
-
-# ---------------------------------------------------------------------------
-# Feature parsing
-# ---------------------------------------------------------------------------
-
-
-class _ParsedFeatures(NamedTuple):
-    cp_flags: dict[str, bool] | None  # kwargs for make_featurizer_config
-    skimage_morphology_props: frozenset[str] | None
-    skimage_intensity_props: frozenset[str] | None
-    squidpy_summary: bool
-    squidpy_texture: bool
-    squidpy_histogram: bool
-
-
-def _ambiguous_mix(group: str) -> str:
-    return f"Mixing 'skimage:{group}' with 'skimage:{group}:<prop>' is ambiguous; pick one form."
-
-
-def _dedupe_morphology_against_cp(
-    morphology_props: frozenset[str] | None, cp_flags: dict[str, bool] | None, *, notify: bool = True
-) -> frozenset[str] | None:
-    """Drop skimage morphology props that cp_measure's ``sizeshape`` already yields.
-
-    Only applies when ``sizeshape`` is part of the cp_measure request (an empty
-    ``cp_flags`` means "all cp groups on"). Keeps the skimage-only props; returns
-    ``None`` if nothing skimage-specific remains. ``notify=False`` silences the
-    log on the default (``features=None``) path, where the overlap is implicit.
-    """
-    if morphology_props is None or cp_flags is None:
-        return morphology_props
-    sizeshape_on = not cp_flags or cp_flags.get("sizeshape", False)
-    if not sizeshape_on:
-        return morphology_props
-    kept = morphology_props & _SKIMAGE_MORPH_ONLY
-    if notify and kept != morphology_props:
-        logg.info(
-            f"Dropping {len(morphology_props - kept)} skimage morphology prop(s) already "
-            f"computed by cp_measure:sizeshape; keeping skimage-only {sorted(kept) or 'none'}."
-        )
-    return kept or None
-
-
-def _parse_features(features: list[str] | str | None) -> _ParsedFeatures:
-    """Parse user-facing feature names into structured config.
-
-    ``features=None`` enables *all* features across every backend
-    (cp_measure + skimage morphology/intensity + squidpy).  Since most of
-    these need pixel data, :func:`calculate_image_features` raises a clear
-    error when ``features=None`` is paired with no ``image_key``.
-    """
-    if features is None:
-        # All features, all backends.  cp_flags={} means "all cp defaults on";
-        # cp:sizeshape covers most skimage morphology, so dedupe to the
-        # skimage-only props to avoid duplicate columns.
-        return _ParsedFeatures(
-            cp_flags={},
-            skimage_morphology_props=_dedupe_morphology_against_cp(frozenset(_MASK_PROPS), {}, notify=False),
-            skimage_intensity_props=frozenset(_INTENSITY_PROPS),
-            squidpy_summary=True,
-            squidpy_texture=True,
-            squidpy_histogram=True,
-        )
-
-    if isinstance(features, str):
-        features = [features]
-
-    cp_flags: dict[str, bool] = {}
-    has_any_cp = False
-    morphology_props: set[str] | None = None
-    intensity_props: set[str] | None = None
-    sq_summary = False
-    sq_texture = False
-    sq_histogram = False
-
-    for f in features:
-        if f in _CPMEASURE_FLAGS:
-            has_any_cp = True
-            cp_flags.update(_CPMEASURE_FLAGS[f])
-
-        elif f == "skimage:morphology":
-            if morphology_props is not None:
-                raise ValueError(_ambiguous_mix("morphology"))
-            morphology_props = set(_MASK_PROPS)
-        elif f == "skimage:intensity":
-            if intensity_props is not None:
-                raise ValueError(_ambiguous_mix("intensity"))
-            intensity_props = set(_INTENSITY_PROPS)
-
-        # skimage fine-grained: "skimage:morphology:prop" or "skimage:intensity:prop"
-        elif f.startswith("skimage:morphology:"):
-            prop = f.split(":", 2)[2]
-            if prop not in _MASK_PROPS:
-                raise ValueError(f"Unknown skimage morphology property: '{prop}'. Available: {sorted(_MASK_PROPS)}")
-            if morphology_props is not None and morphology_props >= _MASK_PROPS:
-                raise ValueError(_ambiguous_mix("morphology"))
-            morphology_props = (morphology_props or set()) | {prop}
-        elif f.startswith("skimage:intensity:"):
-            prop = f.split(":", 2)[2]
-            if prop not in _INTENSITY_PROPS:
-                raise ValueError(f"Unknown skimage intensity property: '{prop}'. Available: {sorted(_INTENSITY_PROPS)}")
-            if intensity_props is not None and intensity_props >= _INTENSITY_PROPS:
-                raise ValueError(_ambiguous_mix("intensity"))
-            intensity_props = (intensity_props or set()) | {prop}
-
-        elif f == "squidpy:summary":
-            sq_summary = True
-        elif f == "squidpy:texture":
-            sq_texture = True
-        elif f == "squidpy:histogram":
-            sq_histogram = True
-
-        else:
-            raise ValueError(
-                f"Unknown feature: '{f}'. Available top-level features: {sorted(_ALL_FEATURES)}, "
-                f"or use 'skimage:morphology:property' / 'skimage:intensity:property' for individual properties."
-            )
-
-    cp = cp_flags if has_any_cp else None
-    morph = frozenset(morphology_props) if morphology_props else None
-    return _ParsedFeatures(
-        cp_flags=cp,
-        skimage_morphology_props=_dedupe_morphology_against_cp(morph, cp),
-        skimage_intensity_props=frozenset(intensity_props) if intensity_props else None,
-        squidpy_summary=sq_summary,
-        squidpy_texture=sq_texture,
-        squidpy_histogram=sq_histogram,
-    )
-
-
-def _has_any_features(parsed: _ParsedFeatures) -> bool:
-    return (
-        parsed.cp_flags is not None
-        or parsed.skimage_morphology_props is not None
-        or parsed.skimage_intensity_props is not None
-        or parsed.squidpy_summary
-        or parsed.squidpy_texture
-        or parsed.squidpy_histogram
-    )
-
-
-def _image_requiring_features(parsed: _ParsedFeatures) -> list[str]:
-    """User-facing flags in the request that need pixel data (i.e. an image)."""
-    flags = [
-        (parsed.cp_flags is not None, "cp_measure:*"),
-        (parsed.skimage_intensity_props is not None, "skimage:intensity"),
-        (parsed.squidpy_summary, "squidpy:summary"),
-        (parsed.squidpy_texture, "squidpy:texture"),
-        (parsed.squidpy_histogram, "squidpy:histogram"),
-    ]
-    return [name for cond, name in flags if cond]
-
-
-# cp_measure groups with per-channel (or channel-pair) columns; sizeshape,
-# zernike and feret are channel-independent.
+# cp_measure groups with per-channel (or channel-pair) columns; sizeshape, zernike and feret
+# are channel-independent and run from the labels alone.
 _CP_PER_CHANNEL = _CP_CORRELATION_KEYS | {
     "intensity",
     "texture",
@@ -288,15 +88,44 @@ _CP_PER_CHANNEL = _CP_CORRELATION_KEYS | {
     "radial_zernikes",
 }
 
+_SQUIDPY_FLAGS = frozenset({"squidpy:summary", "squidpy:texture", "squidpy:histogram"})
 
-def _uses_channels(parsed: _ParsedFeatures) -> bool:
-    """True if any requested feature is per-channel (its column name carries a channel)."""
-    if parsed.skimage_intensity_props or parsed.squidpy_summary or parsed.squidpy_texture or parsed.squidpy_histogram:
-        return True
-    # Empty cp_flags ({}) means "all cp groups on", which includes per-channel ones.
-    if parsed.cp_flags is not None:
-        return not parsed.cp_flags or any(parsed.cp_flags.get(k) for k in _CP_PER_CHANNEL)
-    return False
+
+# ---------------------------------------------------------------------------
+# Feature parsing
+# ---------------------------------------------------------------------------
+
+
+class _ParsedFeatures(NamedTuple):
+    cp_flags: dict[str, bool] | None  # kwargs for make_featurizer_config; {} is cp_measure's default set
+    squidpy: frozenset[str]  # requested "squidpy:*" flags
+
+
+def _parse_features(features: list[str] | str | None) -> _ParsedFeatures:
+    """Parse user-facing feature names; ``None`` is cp_measure's default feature set."""
+    if features is None:
+        return _ParsedFeatures({}, frozenset())
+    if isinstance(features, str):
+        features = [features]
+    for f in features:
+        if f not in _CPMEASURE_FLAGS and f not in _SQUIDPY_FLAGS:
+            raise ValueError(f"Unknown feature: '{f}'. Available: {sorted(_SQUIDPY_FLAGS | set(_CPMEASURE_FLAGS))}.")
+    cp_flags = {k: v for f in features for k, v in _CPMEASURE_FLAGS.get(f, {}).items()}
+    return _ParsedFeatures(cp_flags or None, _SQUIDPY_FLAGS.intersection(features))
+
+
+def _image_requiring_features(parsed: _ParsedFeatures) -> list[str]:
+    """User-facing flags in the request that need pixel data (all of them are per-channel)."""
+    cp = parsed.cp_flags
+    if cp is None:
+        return sorted(parsed.squidpy)
+    # Empty cp_flags means all cp_measure groups, which include the per-channel ones.
+    cp_needs = [
+        flag
+        for flag, kwargs in _CPMEASURE_FLAGS.items()
+        if kwargs.keys() & _CP_PER_CHANNEL and (not cp or kwargs.keys() <= cp.keys())
+    ]
+    return [*cp_needs, *sorted(parsed.squidpy)]
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +171,6 @@ _Y_POSITION_COLS = (
     "BoundingBoxMaximum_Y",
     "Location_CenterMassIntensity_Y__",
     "Location_MaxIntensity_Y__",
-    "centroid-0",
 )
 _X_POSITION_COLS = (
     "Center_X",
@@ -350,7 +178,6 @@ _X_POSITION_COLS = (
     "BoundingBoxMaximum_X",
     "Location_CenterMassIntensity_X__",
     "Location_MaxIntensity_X__",
-    "centroid-1",
 )
 
 
@@ -365,7 +192,7 @@ def _shift_positions(df: pd.DataFrame, dy: int, dx: int) -> pd.DataFrame:
 
 
 def _featurize_tile(
-    tile_image: np.ndarray | None,
+    tile_image: np.ndarray,
     tile_labels: np.ndarray,
     parsed: _ParsedFeatures,
     channel_names: list[str],
@@ -375,7 +202,7 @@ def _featurize_tile(
 ) -> pd.DataFrame:
     """Compute all requested features for a single tile.
 
-    ``tile_image`` is ``(C, H, W)`` or ``None`` for a morphology-only run;
+    ``tile_image`` is ``(C, H, W)``, with ``C == 0`` for a run without an image;
     ``tile_labels`` is ``(H, W)`` with only owned cells.  ``cp_config`` is the
     pre-built cp_measure config (``None`` when no cp_measure features are
     requested).  Returns a DataFrame indexed by cell label ID, one column per
@@ -388,18 +215,11 @@ def _featurize_tile(
 
     feature_blocks: list[pd.DataFrame] = []
 
-    if cp_config is not None and tile_image is not None:
+    if cp_config is not None:
         feature_blocks.append(_compute_cp_measure_features(tile_image, tile_labels, cp_config, channel_ranges))
 
-    if parsed.skimage_morphology_props is not None or parsed.skimage_intensity_props is not None:
-        feature_blocks.append(
-            _compute_skimage_features(
-                tile_labels, tile_image, parsed.skimage_morphology_props, parsed.skimage_intensity_props, channel_names
-            )
-        )
-
-    if parsed.squidpy_summary or parsed.squidpy_texture or parsed.squidpy_histogram:
-        feature_blocks.append(_compute_squidpy_per_cell(tile_labels, tile_image, parsed, channel_names))
+    if parsed.squidpy:
+        feature_blocks.append(_compute_squidpy_per_cell(tile_labels, tile_image, parsed.squidpy, channel_names))
 
     feature_blocks = [df for df in feature_blocks if not df.empty]
     if not feature_blocks:
@@ -463,71 +283,6 @@ def _compute_cp_measure_features(
 
 
 # ---------------------------------------------------------------------------
-# skimage regionprops
-# ---------------------------------------------------------------------------
-
-
-def _rename_intensity_col(col: str, channel_names: list[str]) -> str:
-    """Map a multichannel ``regionprops_table`` column to ``<prop>__<channel>``.
-
-    A multichannel ``intensity_image`` makes skimage suffix each intensity prop
-    with the channel index (``intensity_mean-0``); rename that to the channel's
-    name (``intensity_mean__DAPI``).  The channel is joined with a double
-    underscore so the marker is unambiguously separable from the property name.
-    """
-    prop, _, idx = col.rpartition("-")
-    return f"{prop}__{channel_names[int(idx)]}"
-
-
-def _regionprops_table_to_df(table: dict[str, np.ndarray], rename: Callable[[str], str] | None = None) -> pd.DataFrame:
-    """Build a label-indexed DataFrame from a ``regionprops_table`` dict.
-
-    ``rename`` optionally maps each (non-label) column name.
-    """
-    index = table.pop("label")
-    if rename is not None:
-        table = {rename(col): vals for col, vals in table.items()}
-    return pd.DataFrame(table, index=index)
-
-
-def _compute_skimage_features(
-    labels: np.ndarray,
-    image: np.ndarray | None,
-    morphology_props: frozenset[str] | None,
-    intensity_props: frozenset[str] | None,
-    channel_names: list[str],
-) -> pd.DataFrame:
-    """Compute skimage regionprops features for all cells in a tile.
-
-    A single :func:`skimage.measure.regionprops_table` call covers morphology
-    and intensity together (mask props ignore ``intensity_image``), so the cells
-    are sliced once rather than once per group. Morphology props keep skimage's
-    native flattened names (e.g. ``centroid-0``, ``inertia_tensor-0-0``);
-    intensity props are computed per channel and renamed ``<prop>_<channel>``.
-    ``image`` is only read for ``intensity_props`` and may be ``None`` for a
-    morphology-only run.
-    """
-    props = [*sorted(morphology_props or []), *sorted(intensity_props or [])]
-    if not props:
-        return pd.DataFrame()
-
-    # moveaxis -> (y, x, c) so skimage treats the last axis as channels.
-    intensity_image = np.moveaxis(image, 0, -1) if intensity_props is not None else None
-    table = measure.regionprops_table(labels, intensity_image=intensity_image, properties=["label", *props])
-
-    # Rename only intensity columns (skimage suffixes them ``<prop>-<channel>``);
-    # morphology columns (and spatial-dim suffixes like ``centroid-0``) stay as-is.
-    def rename(col: str) -> str:
-        return (
-            _rename_intensity_col(col, channel_names)
-            if (col.rpartition("-")[0] or col) in (intensity_props or ())
-            else col
-        )
-
-    return _regionprops_table_to_df(table, rename)
-
-
-# ---------------------------------------------------------------------------
 # squidpy per-cell features
 # ---------------------------------------------------------------------------
 
@@ -535,14 +290,10 @@ def _compute_skimage_features(
 def _compute_squidpy_per_cell(
     labels: np.ndarray,
     image: np.ndarray,
-    parsed: _ParsedFeatures,
+    flags: frozenset[str],
     channel_names: list[str],
 ) -> pd.DataFrame:
-    """Compute squidpy features per cell within a tile.
-
-    Only reached when a squidpy feature is requested, which always requires an
-    image (enforced by validation), so ``image`` is never ``None`` here.
-    """
+    """Compute the requested ``squidpy:*`` features per cell within a tile."""
     regions = measure.regionprops(labels)
     n_channels = image.shape[0]
     rows: dict[int, dict[str, float]] = {}
@@ -563,14 +314,14 @@ def _compute_squidpy_per_cell(
             if len(masked_vals) == 0:
                 continue
 
-            if parsed.squidpy_summary:
+            if "squidpy:summary" in flags:
                 for stat, fn in (("mean", np.mean), ("std", np.std), ("min", np.min), ("max", np.max)):
                     cell_features[f"summary_{stat}__{ch_name}"] = float(fn(masked_vals))
 
-            if parsed.squidpy_texture:
+            if "squidpy:texture" in flags:
                 cell_features.update(_glcm_features(ch_crop, mask_crop, ch_name))
 
-            if parsed.squidpy_histogram:
+            if "squidpy:histogram" in flags:
                 cell_features.update(_histogram_features(masked_vals, ch_name))
 
         rows[lid] = cell_features
@@ -854,7 +605,7 @@ def _prepare_lazy(
 ) -> tuple[xr.DataArray | None, xr.DataArray, list[str], tuple[int, int]]:
     """Return lazy image and labels DataArrays, channel names, and the labels origin.
 
-    ``image_da`` is ``None`` (and ``channel_names`` empty) for a morphology-only
+    ``image_da`` is ``None`` (and ``channel_names`` empty) for a labels-only
     run with no ``image_key``.  The origin is the ``(y, x)`` offset of
     ``labels_da`` in the labels' pixel grid (non-zero only when alignment
     crops).  Does NOT call ``.compute()`` - arrays stay lazy for on-demand
@@ -1011,8 +762,7 @@ def calculate_image_features(
     Calculate per-cell features from segmentation masks.
 
     Uses `cp_measure <https://github.com/afermg/cp_measure>`_ for
-    CellProfiler-derived features, scikit-image ``regionprops`` for
-    morphological/intensity features, and squidpy-specific per-cell metrics
+    CellProfiler-derived features and squidpy-specific per-cell metrics
     (summary statistics, GLCM texture, intensity histograms).  Large images are
     automatically tiled into ``tile_size x tile_size`` chunks with overlap so
     that every cell is fully contained in exactly one tile.
@@ -1022,9 +772,10 @@ def calculate_image_features(
     sdata
         SpatialData object.
     image_key
-        Key in ``sdata.images``. Optional: required only for intensity / squidpy
-        / cp_measure features (and for ``shapes_key``). Morphology-only runs
-        need no image.
+        Key in ``sdata.images``. Required for ``shapes_key`` and for every feature
+        except the cp_measure shape groups (``"cp_measure:sizeshape"``,
+        ``"cp_measure:zernike"``, ``"cp_measure:feret"``), which run from the
+        labels alone.
     labels_key
         Key in ``sdata.labels`` with segmentation masks.
     shapes_key
@@ -1036,38 +787,26 @@ def calculate_image_features(
         :func:`spatialdata.models.get_channel_names`. ``None`` uses all
         channels. Integer indices are not accepted -- always pass names.
     features
-        Which features to compute.  ``None`` (the default) computes *all*
-        features across every backend; because that set includes intensity /
-        texture features, an image is required (a clear error is raised if
-        ``image_key`` is missing).  Otherwise a list of flag strings from three
-        groups:
+        Which features to compute.  ``None`` (the default) computes cp_measure's
+        default feature set, which needs an image.  Otherwise a flag string or a
+        list of them, from two groups:
 
         - **cp_measure** -- ``"cp_measure:intensity"``, ``"cp_measure:sizeshape"``,
           ``"cp_measure:texture"``, ``"cp_measure:granularity"``,
           ``"cp_measure:zernike"``, ``"cp_measure:feret"``, ``"cp_measure:radial"``,
           ``"cp_measure:radial_zernikes"``, ``"cp_measure:correlation"`` (or a single
           correlation kind via ``"cp_measure:correlation_<pearson|costes|manders_fold|rwc|overlap>"``).
-          ``"cp_measure"`` alone gives cp_measure's defaults, which leave the radial Zernikes out.
+          The default set leaves the radial Zernikes out.
           Columns keep cp_measure's native CellProfiler names (e.g. ``Area``,
           ``Intensity_MeanIntensity__<channel>``). Correlation features need
           an image with >=2 channels.
-        - **skimage regionprops** -- ``"skimage:morphology"`` (all shape props,
-          from the mask alone) or ``"skimage:morphology:<prop>"`` for one
-          (e.g. ``area``); ``"skimage:intensity"`` (all per-channel intensity
-          props, needs an image) or ``"skimage:intensity:<prop>"`` for one
-          (e.g. ``intensity_mean``). Morphology columns use skimage's native
-          names (``area``, ``centroid-0``); intensity columns are suffixed with
-          the channel name.
         - **squidpy per-cell** -- ``"squidpy:summary"`` (per-channel mean / std /
           min / max), ``"squidpy:texture"`` (per-channel GLCM contrast,
           dissimilarity, homogeneity, energy, ASM, correlation), and
           ``"squidpy:histogram"`` (per-channel intensity histogram).
 
-        If a request computes both ``"cp_measure:sizeshape"`` and skimage
-        morphology props, the overlapping skimage props (which cp_measure
-        reproduces identically) are dropped to avoid duplicate columns; only
-        the skimage-only props (``centroid_local``, ``feret_diameter_max``) are
-        kept. cp_measure computes its groups all-or-nothing, so it wins.
+        Size/shape and intensity statistics come from cp_measure
+        (``"cp_measure:sizeshape"``, ``"cp_measure:intensity"``).
     tile_size
         Side length of the tiling grid (pixels). With ``"cp_measure:granularity"``
         each tile is padded by 256 px of image context, so prefer
@@ -1090,8 +829,8 @@ def calculate_image_features(
         Key under which to store the result in ``sdata.tables``. If ``None``, the key is
         derived from the region and, when an image is used, the image key:
         ``f"morphology_{labels_key or shapes_key}_{image_key}"``
-        (or ``f"morphology_{labels_key or shapes_key}"`` for a morphology-only
-        run). This keeps per-region / per-image runs from clobbering each other.
+        (or ``f"morphology_{labels_key or shapes_key}"`` for a run without an
+        image). This keeps per-region / per-image runs from clobbering each other.
     invalid_as_zero
         If ``True``, replace ``inf``/``NaN`` with zero. ``False`` keeps
         them, so undefined features stay distinguishable from genuine zeros.
@@ -1126,7 +865,7 @@ def calculate_image_features(
     WARNING level.
 
     Positional features (cp_measure ``Center_*``, ``BoundingBox*``,
-    ``Location_*``; skimage ``centroid-*``) are in pixel units of the labels
+    ``Location_*``) are in pixel units of the labels
     grid at ``scale`` (the image grid when labels are resampled via
     ``align_mode="rasterize"`` or ``shapes_key``), independent of ``tile_size``.
     ``"cp_measure:granularity"`` depends on the image around each cell. Tiles
@@ -1153,36 +892,36 @@ def calculate_image_features(
     ...     sdata,
     ...     image_key="image",
     ...     labels_key="cells",
-    ...     features=["cp_measure:sizeshape", "skimage:morphology", "squidpy:summary"],
+    ...     features=["cp_measure:sizeshape", "cp_measure:intensity", "squidpy:summary"],
     ... )  # doctest: +SKIP
 
-    All features across every backend (needs an image):
+    cp_measure's default feature set (needs an image):
 
     >>> sq.experimental.im.calculate_image_features(
     ...     sdata, image_key="image", labels_key="cells", features=None
     ... )  # doctest: +SKIP
 
-    Morphology-only needs no image:
+    Size and shape need no image:
 
     >>> sq.experimental.im.calculate_image_features(
-    ...     sdata, labels_key="cells", features=["skimage:morphology:area"]
+    ...     sdata, labels_key="cells", features=["cp_measure:sizeshape"]
     ... )  # doctest: +SKIP
 
-    The per-cell table is stored in ``sdata.tables["morphology_cells"]`` (the
-    key is derived from the region/image keys; see ``key_added``).
+    That table is stored in ``sdata.tables["morphology_cells"]`` (the key is
+    derived from the region/image keys; see ``key_added``).
     """
     # --- Parse & validate ---
     parsed = _parse_features(features)
-    if not _has_any_features(parsed):
+    if parsed.cp_flags is None and not parsed.squidpy:
         raise ValueError(
             "No features requested. Pass a non-empty `features` list "
-            "(e.g. ['skimage:morphology']), or `features=None` for all features."
+            "(e.g. ['cp_measure:sizeshape']), or `features=None` for cp_measure's default set."
         )
 
-    # An image is needed only for intensity / squidpy features; morphology runs
-    # from the labels alone.  Reject the cases that genuinely cannot proceed.
+    # cp_measure's shape groups run from the labels alone; everything else needs
+    # an image.  Reject the cases that genuinely cannot proceed.
+    needs_image = _image_requiring_features(parsed)
     if image_key is None:
-        needs_image = _image_requiring_features(parsed)
         if needs_image:
             raise ValueError(f"Features {needs_image} require pixel data; pass `image_key`.")
         if shapes_key is not None:
@@ -1202,10 +941,10 @@ def calculate_image_features(
 
     # Warn when per-channel features would be named by positional index because
     # the image carries the default integer channel names (0, 1, ...).
-    if _uses_channels(parsed) and channel_names == [str(i) for i in range(len(channel_names))]:
+    if needs_image and channel_names == [str(i) for i in range(len(channel_names))]:
         logg.warning(
             f"Image '{image_key}' has positional channel names {channel_names}; per-channel "
-            f"features will be index-named (e.g. 'intensity_mean__0'). Assign marker names via "
+            f"features will be index-named (e.g. 'Intensity_MeanIntensity__0'). Assign marker names via "
             f"`Image2DModel.parse(..., c_coords=[...])` for marker-named features."
         )
 
@@ -1229,7 +968,9 @@ def calculate_image_features(
         else None
     )
     # one intensity range per channel for the whole image, so that every tile is scaled alike
-    channel_ranges = _channel_ranges(image_da, channel_names, intensity_range) if cp_config is not None else None
+    channel_ranges = None
+    if cp_config is not None and image_da is not None:
+        channel_ranges = _channel_ranges(image_da, channel_names, intensity_range)
 
     # --- Warmup: compute centroids without materializing full arrays ---
     cell_info = _compute_centroids(labels_da)
@@ -1258,7 +999,8 @@ def calculate_image_features(
     def _process_one(spec, image_da, labels_da):
         with threadpool_limits(limits=1):
             if image_da is None:
-                tile_img, tile_lbl = None, extract_labels_tile_lazy(labels_da, spec)
+                tile_lbl = extract_labels_tile_lazy(labels_da, spec)
+                tile_img = np.empty((0, *tile_lbl.shape), np.float32)  # no channels: cp_measure shape groups only
             else:
                 tile_img, tile_lbl = extract_tile_lazy(image_da, labels_da, spec)
             df = _featurize_tile(
@@ -1305,7 +1047,7 @@ def calculate_image_features(
 
     if inplace:
         # Key off the region (always set) plus the image key when present, so
-        # image-derived tables are distinct from a morphology-only one and all
+        # image-derived tables are distinct from a labels-only one and all
         # "morphology_*" tables group together in sdata.tables.
         if key_added is None:
             suffix = f"_{image_key}" if image_key is not None else ""
