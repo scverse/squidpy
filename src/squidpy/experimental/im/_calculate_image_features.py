@@ -13,14 +13,12 @@ from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 import anndata as ad
-import cp_measure
 import numpy as np
 import pandas as pd
 import xarray as xr
 from cp_measure.featurizer import featurize, make_featurizer_config
 from skimage import measure
 from skimage.feature import graycomatrix, graycoprops
-from skimage.segmentation import relabel_sequential
 from spatialdata import SpatialData, rasterize
 from spatialdata._logging import logger as logg
 from spatialdata.models import TableModel, get_channel_names
@@ -75,19 +73,17 @@ _INTENSITY_PROPS = frozenset(
     }
 )
 
-# skimage morphology props that cp_measure's ``sizeshape`` group reproduces
-# bit-identically (value-verified against cp_measure 0.1.19: per-cell relΔ == 0).
-# Everything in _MASK_PROPS *except* these two has an exact cp_measure twin, so
-# when a request also computes cp:sizeshape the overlap is dropped from skimage
-# (cp_measure computes its whole group regardless and cannot be told to skip).
-# Only these are genuinely skimage-only: local centroid, and skimage's feret.
-_SKIMAGE_MORPH_ONLY = frozenset({"centroid_local", "feret_diameter_max"})
+# skimage morphology props without a twin in cp_measure's default ``sizeshape`` columns: local centroid,
+# skimage's feret, and the inertia tensor, which cp_measure >=0.5 computes only with ``calculate_advanced``.
+# The other _MASK_PROPS are dropped from skimage when a request also computes cp:sizeshape.
+_SKIMAGE_MORPH_ONLY = frozenset({"centroid_local", "feret_diameter_max", "inertia_tensor", "inertia_tensor_eigvals"})
 
 # squidpy-native texture/histogram tuning.
 _GLCM_LEVELS = 32  # gray levels for the GLCM: balances texture resolution vs matrix sparsity
 _HIST_BINS = 16  # bins for the per-cell intensity histogram
 
-# cp_measure feature name -> make_featurizer_config keyword(s).
+# cp_measure feature name -> make_featurizer_config keyword(s). Groups follow cp_measure's defaults, so
+# the radial Zernikes are their own opt-in group.
 _CPMEASURE_FLAGS: dict[str, dict[str, bool]] = {
     "cp_measure:intensity": {"intensity": True},
     "cp_measure:sizeshape": {"sizeshape": True},
@@ -95,17 +91,20 @@ _CPMEASURE_FLAGS: dict[str, dict[str, bool]] = {
     "cp_measure:granularity": {"granularity": True},
     "cp_measure:zernike": {"zernike": True},
     "cp_measure:feret": {"feret": True},
-    "cp_measure:radial": {"radial_distribution": True, "radial_zernikes": True},
+    "cp_measure:radial": {"radial_distribution": True},
+    "cp_measure:radial_zernikes": {"radial_zernikes": True},
     "cp_measure:correlation": {
         "correlation_pearson": True,
         "correlation_costes": True,
         "correlation_manders_fold": True,
         "correlation_rwc": True,
+        "correlation_overlap": True,
     },
     "cp_measure:correlation_pearson": {"correlation_pearson": True},
     "cp_measure:correlation_costes": {"correlation_costes": True},
     "cp_measure:correlation_manders_fold": {"correlation_manders_fold": True},
     "cp_measure:correlation_rwc": {"correlation_rwc": True},
+    "cp_measure:correlation_overlap": {"correlation_overlap": True},
 }
 
 # cp_measure granularity samples each crop on a 1/4 then 1/16 grid anchored at the crop
@@ -306,25 +305,29 @@ def _uses_channels(parsed: _ParsedFeatures) -> bool:
 
 
 def _build_cp_config(
-    cp_flags: dict[str, bool], channel_names: list[str], *, image_dtype: np.dtype | None = None
+    cp_flags: dict[str, bool], channel_names: list[str], *, image_dtype: np.dtype | None = None, scaled: bool = True
 ) -> dict[str, Any]:
     """Build a cp_measure featurizer config from parsed flags.
 
-    Empty ``cp_flags`` (the default-all case) enables every feature.
-    Otherwise only the explicitly requested features are turned on.
+    Empty ``cp_flags`` (the default-all case) gives cp_measure's default feature set.
+    Otherwise only the explicitly requested features are turned on. ``scaled`` says whether
+    the image reaches cp_measure as floats scaled to 0-1 (see ``intensity_range``).
     """
-    # cp_measure's Costes needs the acquisition grid for float input (images scaled to 0-1 are float):
-    # the integer dtype's maximum, else 65535 as for 16-bit data.
-    dtype = np.dtype(image_dtype) if image_dtype is not None else None
-    scale_max = min(int(np.iinfo(dtype).max), 2**32 - 1) if dtype is not None and dtype.kind in "ui" else 65535
-    costes = {"correlation_costes_params": {"scale_max": scale_max}}
+    integer = image_dtype is not None and np.dtype(image_dtype).kind in "ui"
+    if integer and not scaled:
+        # cp_measure scales integer images by their dtype range and sets the Costes grid itself.
+        costes = {}
+    else:
+        # For float input cp_measure's Costes needs the acquisition grid: the integer dtype's maximum,
+        # else 65535 as for 16-bit data.
+        scale_max = min(int(np.iinfo(image_dtype).max), 2**32 - 1) if integer else 65535
+        costes = {"correlation_costes_params": {"scale_max": scale_max}}
+    config = make_featurizer_config(channel_names, **costes)
     if not cp_flags:
-        return make_featurizer_config(channel_names, **costes)
-
-    # Start from every known toggle off, then enable the requested ones.
-    all_off = dict.fromkeys(set().union(*_CPMEASURE_FLAGS.values()), False)
-    all_off.update(cp_flags)
-    return make_featurizer_config(channel_names, **all_off, **costes)
+        return config
+    # Every on/off switch cp_measure knows starts off, then the requested ones are enabled.
+    switches = dict.fromkeys((k for k, v in config.items() if isinstance(v, bool)), False)
+    return make_featurizer_config(channel_names, **{**switches, **cp_flags}, **costes)
 
 
 # ---------------------------------------------------------------------------
@@ -451,19 +454,12 @@ def _compute_cp_measure_features(
         tile_image -= low
         tile_image *= inv
         np.clip(tile_image, 0, 1, out=tile_image)
-    # The accelerator is cp_measure process-global state and worker processes start on the numpy
-    # default, so select numba in the process that featurizes.
-    cp_measure.set_accelerator("numba")
-    # cp_measure assumes dense 1..N IDs and index-errors on sparse IDs.
-    contiguous_labels, _, inverse = relabel_sequential(tile_labels)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        # Batched API: image (B, C, Y, X), masks (B, M, Y, X).
-        data, columns, rows = featurize(tile_image[np.newaxis], contiguous_labels[np.newaxis, np.newaxis], cp_config)
-    if data.shape[0] == 0:
-        return pd.DataFrame()
-    row_labels = [int(inverse[r[2]]) for r in rows[: data.shape[0]]]
-    return pd.DataFrame(data, index=row_labels, columns=columns)
+        # Batched API: image (B, C, Y, X), masks (B, M, Y, X). cp_measure uses numba when it is installed,
+        # relabels sparse IDs itself and reports the original ones.
+        data, columns, rows = featurize(tile_image[np.newaxis], tile_labels[np.newaxis, np.newaxis], cp_config)
+    return pd.DataFrame(data, index=[label for _, _, label in rows], columns=columns)
 
 
 # ---------------------------------------------------------------------------
@@ -1049,8 +1045,9 @@ def calculate_image_features(
         - **cp_measure** -- ``"cp_measure:intensity"``, ``"cp_measure:sizeshape"``,
           ``"cp_measure:texture"``, ``"cp_measure:granularity"``,
           ``"cp_measure:zernike"``, ``"cp_measure:feret"``, ``"cp_measure:radial"``,
-          ``"cp_measure:correlation"`` (or a single correlation kind via
-          ``"cp_measure:correlation_<pearson|costes|manders_fold|rwc>"``).
+          ``"cp_measure:radial_zernikes"``, ``"cp_measure:correlation"`` (or a single
+          correlation kind via ``"cp_measure:correlation_<pearson|costes|manders_fold|rwc|overlap>"``).
+          ``"cp_measure"`` alone gives cp_measure's defaults, which leave the radial Zernikes out.
           Columns keep cp_measure's native CellProfiler names (e.g. ``Area``,
           ``Intensity_MeanIntensity__<channel>``). Correlation features need
           an image with >=2 channels.
@@ -1104,7 +1101,8 @@ def calculate_image_features(
         99.9th percentile, estimated once on the whole image, and clips above it. Without this, a 16-bit image is
         mapped by its full dtype range, and a channel that uses a small part of it (common for fluorescence) falls
         into one or two gray levels in most cells, whose texture is then undefined (``NaN``). A mapping of channel
-        name to ``(low, high)`` sets the ranges explicitly; ``None`` passes the image unchanged. Only cp_measure
+        name to ``(low, high)`` sets the ranges explicitly; ``None`` passes the image unchanged, and cp_measure
+        then maps 8- to 32-bit integer images by their dtype range and takes float images as they are. Only cp_measure
         features are affected; their intensities are on the scaled 0-1 range.
     drop_constant_features
         If ``True``, drop zero-variance feature columns (they break
@@ -1221,7 +1219,12 @@ def calculate_image_features(
 
     # Build cp_measure config once; the same dict is reused for every tile.
     cp_config = (
-        _build_cp_config(parsed.cp_flags, channel_names, image_dtype=None if image_da is None else image_da.dtype)
+        _build_cp_config(
+            parsed.cp_flags,
+            channel_names,
+            image_dtype=None if image_da is None else image_da.dtype,
+            scaled=intensity_range is not None,
+        )
         if parsed.cp_flags is not None
         else None
     )

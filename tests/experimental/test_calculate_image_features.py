@@ -1211,6 +1211,17 @@ class TestCpMeasure:
         # n_jobs=1 featurizes in this process, so cp_measure now dispatches to its numba kernels.
         assert "numba" in get_core_measurements()["intensity"].__module__
 
+    def test_cpmeasure_config_only_requested_groups(self):
+        """A feature list switches every other cp_measure group off, also ones squidpy has no flag for."""
+        from squidpy.experimental.im._calculate_image_features import _build_cp_config
+
+        cfg = _build_cp_config({"intensity": True}, ["a", "b"], image_dtype=np.dtype("uint16"))
+        assert [k for k, v in cfg.items() if v is True] == ["intensity"]
+        # signed integers unscaled: cp_measure sets the Costes grid, a dtype maximum would be rejected
+        assert "scale_max" not in _build_cp_config({}, ["a", "b"], image_dtype=np.dtype("int16"), scaled=False)[
+            "correlation_costes_params"
+        ]
+
     def test_cpmeasure_uint64_labels(self):
         """uint64 label masks keep their original IDs."""
         from cp_measure.featurizer import make_featurizer_config
@@ -1223,6 +1234,7 @@ class TestCpMeasure:
         image = np.random.default_rng(0).random((1, 40, 40))
         off = ("texture", "granularity", "radial_distribution", "radial_zernikes", "zernike", "feret", "sizeshape")
         off += ("correlation_pearson", "correlation_costes", "correlation_manders_fold", "correlation_rwc")
+        off += ("correlation_overlap",)
         cfg = make_featurizer_config(["c0"], **dict.fromkeys(off, False))
         df = _compute_cp_measure_features(image, labels, cfg, None)
         assert sorted(df.index) == [7, 2**40]
