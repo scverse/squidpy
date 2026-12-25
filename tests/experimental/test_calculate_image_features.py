@@ -124,7 +124,7 @@ class TestCalculateImageFeatures:
         assert any("Intensity_MeanIntensity__0" in c for c in result.var_names)
 
     def test_features_none_is_cp_measure_default(self, sdata_synthetic):
-        """features=None computes cp_measure's default set and no squidpy-native features."""
+        """features=None computes cp_measure's default set."""
         result = sq.experimental.im.calculate_image_features(
             sdata_synthetic,
             image_key="test_img",
@@ -136,7 +136,6 @@ class TestCalculateImageFeatures:
         cols = list(result.var_names)
         assert "Area" in cols  # cp_measure sizeshape
         assert "Intensity_MeanIntensity__0" in cols  # cp_measure intensity
-        assert not any(c.startswith(("summary_", "texture_", "histogram_")) for c in cols)  # squidpy
 
     def test_features_none_without_image_raises(self, sdata_synthetic):
         """features=None needs pixels; without image_key it raises a clear error."""
@@ -147,44 +146,6 @@ class TestCalculateImageFeatures:
                 features=None,
                 inplace=False,
             )
-
-    def test_squidpy_summary(self, sdata_synthetic):
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["squidpy:summary"],
-            inplace=False,
-        )
-        assert isinstance(result, ad.AnnData)
-        assert result.n_obs > 0
-        # per-channel features join the channel with a double underscore.
-        assert "summary_mean__0" in result.var_names
-
-    def test_squidpy_texture(self, sdata_synthetic):
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["squidpy:texture"],
-            inplace=False,
-        )
-        assert isinstance(result, ad.AnnData)
-        assert result.n_obs > 0
-        assert any(col.startswith("texture_contrast") for col in result.var_names)
-
-    def test_squidpy_histogram(self, sdata_synthetic):
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["squidpy:histogram"],
-            inplace=False,
-        )
-        assert isinstance(result, ad.AnnData)
-        assert result.n_obs > 0
-        assert any(col.startswith("histogram_bin") for col in result.var_names)
-        assert "histogram_bin0__0" in result.var_names  # per-channel: double-underscore join
 
     # --- Validation errors ---
 
@@ -224,8 +185,18 @@ class TestCalculateImageFeatures:
                 features=["cp_measure:sizeshape"],
             )
 
-    # the skimage flags were removed: they raise like any unknown flag
-    @pytest.mark.parametrize("feature", ["nonexistent:measurement", "skimage:morphology", "skimage:intensity"])
+    # the skimage and squidpy flags were removed: they raise like any unknown flag
+    @pytest.mark.parametrize(
+        "feature",
+        [
+            "nonexistent:measurement",
+            "skimage:morphology",
+            "skimage:intensity",
+            "squidpy:summary",
+            "squidpy:texture",
+            "squidpy:histogram",
+        ],
+    )
     def test_invalid_feature(self, sdata_synthetic, feature):
         with pytest.raises(ValueError, match="Unknown feature") as excinfo:
             sq.experimental.im.calculate_image_features(
@@ -234,9 +205,8 @@ class TestCalculateImageFeatures:
                 labels_key="test_labels",
                 features=[feature],
             )
-        # All real feature groups are advertised in the unknown-feature error.
+        # The available flags are listed in the unknown-feature error.
         assert "cp_measure:intensity" in str(excinfo.value)
-        assert "squidpy:summary" in str(excinfo.value)
 
     def test_no_valid_features(self, sdata_synthetic):
         with pytest.raises(ValueError, match="No features requested"):
@@ -331,7 +301,7 @@ class TestCalculateImageFeatures:
                 image_key="test_img",
                 labels_key="test_labels",
                 channels=[0],  # int, not str -- should fail validation
-                features=["squidpy:summary"],
+                features=["cp_measure:intensity"],
                 inplace=False,
             )
 
@@ -347,14 +317,7 @@ class TestCalculateImageFeatures:
 
     # --- Tiled vs non-tiled equivalence ---
 
-    @pytest.mark.parametrize(
-        "features",
-        [
-            ["cp_measure:sizeshape", "squidpy:summary"],
-            ["cp_measure:sizeshape", "cp_measure:intensity", "cp_measure:radial"],
-        ],
-    )
-    def test_tiled_vs_single_tile_equivalence(self, sdata_synthetic, features):
+    def test_tiled_vs_single_tile_equivalence(self, sdata_synthetic):
         """Features are identical whether we tile or not.
 
         Covers positional features (centroids, bounding boxes, intensity
@@ -365,7 +328,7 @@ class TestCalculateImageFeatures:
         kw = {
             "image_key": "test_img",
             "labels_key": "test_labels",
-            "features": features,
+            "features": ["cp_measure:sizeshape", "cp_measure:intensity", "cp_measure:radial"],
             "inplace": False,
             "invalid_as_zero": True,
             "drop_constant_features": False,
@@ -490,7 +453,7 @@ class TestBehaviouralRegressions:
             sdata,
             image_key="img",
             labels_key="lbl",
-            features=["squidpy:summary"],
+            features=["cp_measure:intensity"],
             inplace=False,
         )
         cols = list(adata.var_names)
@@ -517,7 +480,7 @@ class TestBehaviouralRegressions:
         sdata = _toy_sdata(channel_names=["DAPI", "CD3", "CD8"])
         with capture_logs() as recs:
             sq.experimental.im.calculate_image_features(
-                sdata, image_key="img", labels_key="lbl", features=["squidpy:summary"], inplace=False
+                sdata, image_key="img", labels_key="lbl", features=["cp_measure:intensity"], inplace=False
             )
         assert not any("positional channel names" in r.getMessage() for r in recs)
 
@@ -540,7 +503,7 @@ class TestBehaviouralRegressions:
             sdata,
             image_key="img",
             labels_key="lbl",
-            features=["squidpy:summary"],
+            features=["cp_measure:intensity"],
             channels=["c0", "c2"],
             inplace=False,
         )
@@ -691,46 +654,16 @@ def test_all_zero_labels_raises(sdata_synthetic):
         )
 
 
-# ---------------------------------------------------------------------------
-# GLCM texture on a flat (constant-intensity) channel
-# ---------------------------------------------------------------------------
-
-
-def test_texture_on_constant_channel():
-    """A flat cell hits the degenerate GLCM branch and yields its forced values.
-
-    With zero intensity variation, GLCM contrast and dissimilarity must be 0 and
-    homogeneity 1 (and nothing NaN) -- asserting the values, not just that texture
-    columns exist, locks the degenerate-branch behaviour against regressions.
-    """
-    image_xr = xr.DataArray(
-        np.full((1, 100, 100), 100, dtype=np.uint8),
-        dims=["c", "y", "x"],
-        coords={"c": ["flat"]},
-    )
+def test_single_cell_keeps_constant_features():
+    """With one cell every column is constant, so `drop_constant_features` is skipped."""
     labels = np.zeros((100, 100), dtype=np.int32)
     labels[20:50, 20:50] = 1
-    labels_xr = xr.DataArray(labels, dims=["y", "x"])
-    sdata = SpatialData(
-        images={"img": Image2DModel.parse(image_xr)},
-        labels={"lbl": Labels2DModel.parse(labels_xr)},
-    )
+    sdata = SpatialData(labels={"lbl": Labels2DModel.parse(xr.DataArray(labels, dims=["y", "x"]))})
     adata = sq.experimental.im.calculate_image_features(
-        sdata,
-        image_key="img",
-        labels_key="lbl",
-        features=["squidpy:texture"],
-        inplace=False,
+        sdata, labels_key="lbl", features=["cp_measure:sizeshape"], inplace=False
     )
     assert adata.n_obs == 1
-    vals = {c: float(adata[:, c].X[0, 0]) for c in adata.var_names}
-    assert not np.isnan(list(vals.values())).any()
-    assert next(v for c, v in vals.items() if c.startswith("texture_contrast_")) == 0.0
-    assert next(v for c, v in vals.items() if c.startswith("texture_dissimilarity_")) == 0.0
-    assert next(v for c, v in vals.items() if c.startswith("texture_homogeneity_")) == 1.0
-    # n_obs == 1 also exercises the drop_constant_features single-cell guard: every
-    # column is trivially constant, so without the skip all texture cols would be
-    # dropped and the `next(...)` lookups above would raise StopIteration.
+    assert float(adata[:, "Area"].X[0, 0]) == 900.0
 
 
 def test_drop_constant_features(sdata_synthetic):
@@ -925,7 +858,6 @@ class TestOptionalImage:
             ({"features": ["cp_measure:intensity"]}, r"require pixel data.*image_key"),
             # mixed request: the error must name the offending (intensity) flag
             ({"features": ["cp_measure:sizeshape", "cp_measure:intensity"]}, "cp_measure:intensity"),
-            ({"features": ["squidpy:summary"]}, "squidpy:summary"),
             ({"features": ["cp_measure:sizeshape"], "channels": ["R"]}, "`channels` selection requires `image_key`"),
         ],
     )
@@ -1066,7 +998,7 @@ class TestCpMeasure:
             )
 
     def test_cpmeasure_uses_numba_backend(self, sdata_synthetic):
-        """Featurizing selects cp_measure's numba backend in the process that runs the tile."""
+        """Featurizing selects cp_measure's numba backend."""
         from cp_measure.bulk import get_core_measurements
 
         sq.experimental.im.calculate_image_features(
@@ -1076,7 +1008,7 @@ class TestCpMeasure:
             features=["cp_measure:intensity"],
             inplace=False,
         )
-        # n_jobs=1 featurizes in this process, so cp_measure now dispatches to its numba kernels.
+        # After a featurize call cp_measure dispatches to its numba kernels, which release the GIL.
         assert "numba" in get_core_measurements()["intensity"].__module__
 
     def test_cpmeasure_config_only_requested_groups(self):
@@ -1110,11 +1042,10 @@ class TestCpMeasure:
         df = _compute_cp_measure_features(image, labels, cfg, None)
         assert sorted(df.index) == [7, 2**40]
 
-    # intensity has a numba kernel, so it also checks numba selection inside worker processes.
     @pytest.mark.parametrize("feature", ["cp_measure:sizeshape", "cp_measure:intensity"])
     def test_cpmeasure_n_jobs_equivalence(self, sdata_synthetic, feature):
-        """cp_measure on a real LocalCluster (n_jobs>1) matches serial output."""
-        # Small tile_size -> multiple tiles -> n_jobs>1 forks worker processes.
+        """cp_measure on several threads (n_jobs>1) matches serial output."""
+        # Small tile_size -> multiple tiles -> n_jobs>1 runs them on a thread pool.
         kw = {
             "image_key": "test_img",
             "labels_key": "test_labels",
@@ -1131,7 +1062,7 @@ class TestCpMeasure:
 
 
 # ---------------------------------------------------------------------------
-# Distributed execution: active Client, zarr backing, rasterize path
+# Threaded execution: zarr backing, rasterize path
 # ---------------------------------------------------------------------------
 
 
@@ -1140,18 +1071,11 @@ def _sorted_frame(adata: ad.AnnData) -> pd.DataFrame:
 
 
 class TestParallelEngine:
-    """The dask/distributed execution path matches serial on the real code paths."""
+    """Threaded tile execution matches serial on the real code paths."""
 
-    def test_active_client_zarr_matches_serial(self, sdata_synthetic, tmp_path):
-        """An active Client featurizes zarr-backed data identically to serial.
-
-        Exercises the Client-first dispatch, scatter of a zarr-backed dask graph,
-        and cp_measure running in worker processes (picklability of the config).
-        """
-        from dask.distributed import Client
+    def test_zarr_threads_match_serial(self, sdata_synthetic, tmp_path):
+        """Threads featurize zarr-backed data identically to serial."""
         from spatialdata import read_zarr
-
-        from squidpy.experimental.im._tiling import _local_cluster
 
         sdata_synthetic.write(tmp_path / "data.zarr")
         sdata = read_zarr(tmp_path / "data.zarr")  # zarr/dask-backed
@@ -1162,16 +1086,12 @@ class TestParallelEngine:
             "tile_size": 64,
             "inplace": False,
         }
-        # Serial baseline must be computed with no Client in scope.
         serial = _sorted_frame(sq.experimental.im.calculate_image_features(sdata, n_jobs=1, **kw))
-
-        with _local_cluster(2) as cluster, Client(cluster):  # Client-first dispatch picks this up
-            parallel = _sorted_frame(sq.experimental.im.calculate_image_features(sdata, **kw))
-
+        parallel = _sorted_frame(sq.experimental.im.calculate_image_features(sdata, n_jobs=2, **kw))
         pd.testing.assert_frame_equal(serial, parallel[serial.columns], rtol=1e-5, atol=1e-6)
 
     def test_rasterize_parallel_matches_serial(self):
-        """The align_mode='rasterize' path featurizes identically under a LocalCluster."""
+        """The align_mode='rasterize' path featurizes identically on threads."""
         kw = {
             "image_key": "img",
             "labels_key": "lbl",
