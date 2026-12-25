@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from typing import Any, Literal
 
 import numba.types as nt
@@ -12,7 +13,7 @@ from anndata import AnnData
 from scanpy import logging as logg
 from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
-from scipy.sparse import spmatrix
+from scipy.sparse import csc_matrix, csr_matrix, spmatrix
 from scipy.spatial import cKDTree
 from sklearn.metrics import pairwise_distances
 from sklearn.preprocessing import normalize
@@ -36,6 +37,18 @@ from squidpy._utils import (
     thread_map,
 )
 from squidpy._validators import assert_key_in_adata, assert_positive, normalize_choice
+from squidpy.gr._moran_moments import (
+    depth_join_moments,
+    feature_sums,
+    graph_coefficients,
+    johnson_pval,
+    join_count_sf,
+    join_moments,
+    lib_pairs,
+    moments_from_power_sums,
+    run_tasks,
+    triangles,
+)
 from squidpy.gr._utils import (
     _assert_categorical_obs,
     _assert_connectivity_key,
@@ -87,6 +100,8 @@ def spatial_autocorr(
     corr_method: str | None = "fdr_bh",
     attr: Literal["obs", "X", "obsm"] = "X",
     layer: str | None = None,
+    residualize: Literal["log_total_counts", "nb_pearson"] | None = None,
+    counts_layer: str | None = None,
     rng: SeedLike | RNGLike | None = None,
     use_raw: bool = False,
     copy: bool = False,
@@ -148,6 +163,16 @@ def spatial_autocorr(
         Layer in :attr:`anndata.AnnData.layers` to use. If `None`, use :attr:`anndata.AnnData.X`.
     attr
         Which attribute of :class:`~anndata.AnnData` to access. See ``genes`` parameter for more information.
+    residualize
+        Remove sequencing depth before computing Moran's I. Needs ``mode = 'moran'``, ``attr = 'X'``,
+        ``use_raw = False`` and no ``n_perms``.
+
+            - `'log_total_counts'` - residuals of the values in ``layer`` (log-normalised) after regressing out log
+              total counts, taken from ``counts_layer`` or :attr:`anndata.AnnData.obs` ``['total_counts']``.
+            - `'nb_pearson'` (recommended) - analytic negative binomial Pearson residuals of ``counts_layer``, with mean
+              ``total_counts * gene share`` and overdispersion 100, clipped at ``sqrt(n_obs)`` (Lause et al. 2021).
+    counts_layer
+        Layer in :attr:`anndata.AnnData.layers` with raw counts. Required for ``residualize = 'nb_pearson'``.
     %(rng)s
     %(copy)s
     %(parallelize)s
@@ -160,6 +185,36 @@ def spatial_autocorr(
         - `'pval_norm'` - p-value under normality assumption.
         - `'var_norm'` - variance of `'score'` under normality assumption.
         - `'{{p_val}}_{{corr_method}}'` - the corrected p-values if ``corr_method != None`` .
+
+    If ``mode = 'moran'``, additionally returns the following columns:
+
+        - `'var_rand'` - exact variance of `'I'` under randomisation.
+        - `'skew_rand'` - exact skewness of `'I'` under randomisation.
+        - `'kurt_rand'` - exact excess kurtosis of `'I'` under randomisation.
+        - `'n_eff'` - effective number of observations, ``(sum z^2)^2 / sum z^4``; for a 0/1 feature, about the size of
+          its smaller class.
+        - `'n_pairs'` - expected number of neighbouring pairs among ``n_eff`` observations placed at random. It says
+          how far the null distribution of `'I'` is from smooth: below 0.25 it is mostly a point mass at "no
+          neighbouring pairs".
+        - `'pval_rand'` - p-value without permutations, for positive autocorrelation (``P(I >= observed)``) or, with
+          ``two_tailed``, for either direction. Unlike `'pval_norm'`, the one-tailed value does not switch to the lower
+          tail when `'I'` is below its expectation. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
+          `'moments'`) it comes from a Johnson S_U law matched to the exact randomisation mean, variance, skewness
+          and kurtosis, or from a shifted lognormal where the kurtosis is too small for S_U. Against permutations this
+          tail stayed within 1.5 times the nominal rate down to 1e-4. Where ``n_pairs < 10`` it is not accurate
+          below that, so the p-value is floored at 1e-5 there: such features are tied at the floor and cannot be
+          ranked by it.
+          Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
+          zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
+          pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
+          reduces to this join count. It is used where at most 20 such pairs are expected at random; features below the
+          cut-offs with more, constant features and graphs with self-loops get NaN (`'test'` is `'none'`). Without
+          ``residualize`` all observations are taken as equally likely to be nonzero. With it, each observation's
+          chance follows its library size, ``1 - exp(-c * total_counts)`` scaled to the observed count; otherwise
+          deep observations, which cluster, would make depth look like spatial structure.
+        - `'p_min'` - lower bound on the smallest join-count p-value the feature could reach with its class size.
+        - `'testable'` - whether ``p_min <= 0.05``, or `'test'` is `'moments'`. A feature that is not testable was
+          observed too rarely to be called spatial on this graph at any arrangement.
 
     If ``n_perms != None``, additionally returns the following columns:
 
@@ -217,6 +272,16 @@ def spatial_autocorr(
         vals, index = extract_obsm(adata, genes)  # type: ignore
 
     mode = normalize_choice(mode, ("moran", "geary"), name="mode")
+    if residualize is not None:
+        residualize = normalize_choice(residualize, ("log_total_counts", "nb_pearson"), name="residualize")
+        if mode != "moran" or attr != "X" or use_raw:
+            raise ValueError("`residualize` needs `mode='moran'`, `attr='X'` and `use_raw=False`.")
+        if n_perms is not None:
+            raise ValueError("`residualize` doesn't take `n_perms`; `pval_rand` needs no permutations.")
+        lib = _library_size(adata, method=residualize, counts_layer=counts_layer, layer=layer)
+    else:
+        lib = None
+
     params = {"mode": mode, "transformation": transformation, "two_tailed": two_tailed}
 
     if mode == "moran":
@@ -236,7 +301,14 @@ def spatial_autocorr(
     if transformation:  # row-normalize
         normalize(g, norm="l1", axis=1, copy=False)
 
-    score = params["func"](g, vals)  # type: ignore
+    n_threads = get_n_numba_threads(n_jobs)
+    if mode == "moran":  # one pass gives the score and everything the randomisation columns need
+        counts = adata[:, index].layers[counts_layer] if residualize == "nb_pearson" else None
+        sums = _moran_sums(g, vals, counts=counts, lib=lib, residualize=residualize, n_threads=n_threads)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            score = adata.n_obs / g.sum() * sums[:, 0] / sums[:, 2]
+    else:
+        score = params["func"](g, vals)  # type: ignore
 
     n_jobs = get_n_processes(n_jobs)
     start = logg.info(f"Calculating {mode}'s statistic for `{n_perms}` permutations using `{n_jobs}` core(s)")
@@ -258,13 +330,20 @@ def spatial_autocorr(
 
     with np.errstate(divide="ignore"):
         pval_results = _p_value_calc(score, score_perms, g, params)
+    if mode == "moran":
+        pval_results |= _randomisation_columns(
+            g, sums, score, expected=params["expected"], two_tailed=two_tailed, lib=lib, n_threads=n_threads
+        )
 
     data_dict: dict[str, Any] = {str(params["stat"]): score, **pval_results}
     df = pd.DataFrame(data_dict, index=index)
 
     if corr_method is not None:
-        for pv in filter(lambda x: "pval" in x, df.columns):
-            _, pvals_adj, _, _ = multipletests(df[pv].values, alpha=0.05, method=corr_method)
+        for pv in filter(lambda x: x.startswith("pval"), df.columns):
+            ok = df[pv].notna().to_numpy()
+            pvals_adj = np.full(len(df), np.nan)
+            if ok.any():
+                pvals_adj[ok] = multipletests(df[pv].to_numpy()[ok], alpha=0.05, method=corr_method)[1]
             df[f"{pv}_{corr_method}"] = pvals_adj
 
     df.sort_values(by=params["stat"], ascending=params["ascending"], inplace=True)
@@ -276,6 +355,144 @@ def spatial_autocorr(
     mode_str = str(params["mode"])
     stat_str = str(params["stat"])
     _save_data(adata, attr="uns", key=mode_str + stat_str, data=df, time=start)
+
+
+# Where the three-moment fit held in permutation checks (hex grids of 300 to 100k spots, 10^6 permutations): at least
+# 10 effective observations, and at least 0.25 expected neighbouring pairs among them. Below 0.5 pairs the fit held only
+# down to p = 1e-5 on HD 8 um (10^8 permutations), so p is floored there; a gate of 0.5 would drop 0.8% of real calls.
+_MIN_EFFECTIVE_N, _MIN_NEIGHBOUR_PAIRS = 10, 0.25
+# Below 10 expected pairs the fitted tail is within about 1.5x of exact at 1e-4, but 1.2x to 2.6x too small at 1e-5
+# and worse below (single-gene shuffles and spot-shuffled data sets), so smaller p-values are reported as 1e-5.
+_FLOOR_PAIRS, _P_FLOOR = 10, 1e-5
+
+
+def _library_size(adata: AnnData, *, method: str, counts_layer: str | None, layer: str | None) -> NDArrayA:
+    """Total counts per observation, for depth residuals and the depth-aware join count."""
+    if counts_layer is not None:
+        assert_key_in_adata(adata, counts_layer, attr="layers")
+        lib = np.asarray(adata.layers[counts_layer].sum(axis=1), dtype=np.float64).ravel()
+    elif method == "log_total_counts" and "total_counts" in adata.obs:
+        lib = adata.obs["total_counts"].to_numpy(dtype=np.float64)
+    else:
+        raise ValueError(f"`residualize={method!r}` needs `counts_layer`.")
+    if not (np.isfinite(lib) & (lib > 0)).all():
+        raise ValueError("Total counts must be positive and finite; remove empty observations first.")
+    if method == "nb_pearson" and layer is not None:
+        raise ValueError("`residualize='nb_pearson'` reads `counts_layer`; don't pass `layer`.")
+    return lib
+
+
+def _lib_index(lib: NDArrayA | None, n: int) -> tuple[NDArrayA, NDArrayA, NDArrayA]:
+    """Unique library sizes, each observation's index into them and their counts; one size for no library."""
+    if lib is None:
+        return np.ones(1), np.zeros(n, dtype=np.int32), np.full(1, float(n))
+    ulib, idx, cnt = np.unique(lib, return_inverse=True, return_counts=True)
+    return ulib, idx.astype(np.int32), cnt.astype(np.float64)
+
+
+def _moran_sums(
+    g: spmatrix,
+    vals: NDArrayA | spmatrix,
+    *,
+    counts: spmatrix | NDArrayA | None,
+    lib: NDArrayA | None,
+    residualize: str | None,
+    n_threads: int = 1,
+) -> NDArrayA:
+    """:func:`feature_sums` per feature (rows of ``vals``), on the values or their depth residuals."""
+    ptr, ind = partial(np.asarray, dtype=np.int64), partial(np.asarray, dtype=np.int32)
+    w = csr_matrix(g, dtype=np.float64)
+    wt = csr_matrix(w.T)
+    adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
+    det = csc_matrix(vals.T, dtype=np.float64, copy=True)  # copies: eliminate_zeros must not touch the input
+    det.sum_duplicates()
+    det.eliminate_zeros()  # nonzero pattern: the observed values, before any residuals
+    c = det if counts is None else csc_matrix(counts, dtype=np.float64, copy=True)
+    c.sum_duplicates()
+    c.eliminate_zeros()
+    ulib, lib_idx, uw = _lib_index(lib, w.shape[0])
+    e = lib_pairs(w, lib_idx, len(ulib))
+    out = np.empty((det.shape[1], 12))
+    run_tasks(
+        feature_sums, det.shape[1], n_threads,
+        ptr(w.indptr), ind(w.indices), w.data, lib_idx[w.indices], ptr(wt.indptr), ind(wt.indices), wt.data,
+        lib_idx[wt.indices], ptr(e.indptr), ind(e.indices), e.data, ptr(adj.indptr), ind(adj.indices),
+        ptr(c.indptr), ind(c.indices), c.data, ptr(det.indptr), ind(det.indices), lib_idx, ulib, uw,
+        {None: 0, "log_total_counts": 1, "nb_pearson": 2}[residualize], out,
+    )  # fmt: skip
+    return out
+
+
+def _randomisation_columns(
+    g: spmatrix,
+    sums: NDArrayA,
+    score: NDArrayA,
+    *,
+    expected: float,
+    two_tailed: bool,
+    lib: NDArrayA | None,
+    n_threads: int = 1,
+) -> dict[str, NDArrayA]:
+    """Randomisation moments, trust scores and the permutation-free p-value per feature, from :func:`_moran_sums`."""
+    n_feat, n = len(score), g.shape[0]
+    out = {
+        k: np.full(n_feat, np.nan)
+        for k in ("var_rand", "skew_rand", "kurt_rand", "n_eff", "n_pairs", "pval_rand", "p_min")
+    }
+    out["test"] = np.full(n_feat, "none", dtype=object)
+    if n < 6:  # too few observations for the moment-based p-value
+        out["testable"] = np.zeros(n_feat, dtype=bool)
+        return out
+    if g.diagonal().any():
+        logg.warning("The graph has self-loops; `var_rand`, `skew_rand` and `pval_rand` are NaN")
+        out["testable"] = np.zeros(n_feat, dtype=bool)
+        return out
+    _, out["var_rand"], out["skew_rand"], out["kurt_rand"], out["n_eff"] = moments_from_power_sums(
+        sums[:, 1:9].T, n, graph_coefficients(g), g.sum()
+    )
+    adj = csr_matrix((g + g.T) != 0, dtype=np.float64)
+    pair_rate = adj.nnz / (n * (n - 1))  # chance that two random observations are neighbours
+    out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
+    by_moments = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
+    pm = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed=two_tailed)
+    pm = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(pm, _P_FLOOR), pm)
+
+    # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
+    m, joins, degsum = sums[:, 9], sums[:, 10], sums[:, 11]
+    minority = np.minimum(m, n - m)
+    cand = ~by_moments & (minority > 0) & np.isfinite(score)
+    # pairs among zeros = all pairs - pairs touching a nonzero observation
+    joins = np.where(m > n / 2, adj.nnz / 2 - degsum + joins, joins)
+    deg = np.diff(adj.indptr)
+    max_joins = np.minimum(minority * (minority - 1) / 2, np.floor(minority * deg.max() / 2))
+    tri = triangles(adj)
+    js = np.full((n_feat, 3), np.nan)
+    if lib is None:  # all observations equally likely to be nonzero: closed form
+        p = minority[cand] / n
+        js[cand] = np.c_[p**2 * adj.nnz / 2, p**3 * (deg * (deg - 1.0)).sum() / 2, p**3 * len(tri)]
+    elif cand.any():  # with depth removed, the chance of being nonzero follows depth
+        ulib, lib_idx, uw = _lib_index(lib, n)
+        e = lib_pairs(adj, lib_idx, len(ulib))
+        tri_u, tri_c = np.unique(np.sort(lib_idx[tri], axis=1).reshape(-1, 3), axis=0, return_counts=True)
+        sel = np.empty((int(cand.sum()), 3))
+        run_tasks(
+            depth_join_moments, len(sel), n_threads, m[cand], n, ulib, uw, e.indptr, e.indices, e.data,
+            adj.indptr, lib_idx[adj.indices], lib_idx, tri_u.astype(np.int32), tri_c.astype(np.float64), sel,
+        )  # fmt: skip
+        js[cand] = sel
+    mean, chains, tri3 = join_moments(js, minority, n)
+    tiled = (np.tile(v, 3) for v in (mean, chains, tri3))
+    upper, above_next, p_min = np.split(join_count_sf(np.r_[joins, joins + 1, max_joins], *tiled), 3)
+    # either class clustering means positive autocorrelation; two-tailed takes twice the smaller tail
+    pj = np.minimum(2 * np.minimum(upper, 1 - above_next), 1.0) if two_tailed else upper
+    join_count = cand & (mean <= 20)  # range checked against exact placements
+    if two_tailed:
+        p_min = np.minimum(2 * p_min, 1.0)
+    out["p_min"] = np.where(join_count, p_min, np.nan)
+    out["pval_rand"] = np.where(by_moments, pm, np.where(join_count, pj, np.nan))
+    out["test"][by_moments], out["test"][join_count] = "moments", "join_count"
+    out["testable"] = by_moments | (out["p_min"] <= 0.05)
+    return out
 
 
 def _score_helper(
