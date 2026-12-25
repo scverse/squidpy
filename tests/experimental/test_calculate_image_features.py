@@ -1218,9 +1218,12 @@ class TestCpMeasure:
         cfg = _build_cp_config({"intensity": True}, ["a", "b"], image_dtype=np.dtype("uint16"))
         assert [k for k, v in cfg.items() if v is True] == ["intensity"]
         # signed integers unscaled: cp_measure sets the Costes grid, a dtype maximum would be rejected
-        assert "scale_max" not in _build_cp_config({}, ["a", "b"], image_dtype=np.dtype("int16"), scaled=False)[
-            "correlation_costes_params"
-        ]
+        assert (
+            "scale_max"
+            not in _build_cp_config({}, ["a", "b"], image_dtype=np.dtype("int16"), scaled=False)[
+                "correlation_costes_params"
+            ]
+        )
 
     def test_cpmeasure_uint64_labels(self):
         """uint64 label masks keep their original IDs."""
