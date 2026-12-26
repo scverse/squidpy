@@ -446,9 +446,6 @@ def calculate_tiling_qc(
     n_jobs
         Number of threads for tile processing.  ``-1`` uses
         all available CPUs; ``0`` and values below ``-1`` raise.
-        Ignored when an active
-        ``dask.distributed.Client`` is in scope (the client's own
-        worker pool is used instead).
     table_key_added
         Key under which to store the result in ``sdata.tables``.
         Defaults to ``"{labels_key}_qc"``.
@@ -487,17 +484,8 @@ def calculate_tiling_qc(
 
     Notes
     -----
-    Tile processing is parallelised via dask.  When an active
-    ``dask.distributed.Client`` is in scope it is picked up automatically
-    and used for execution; otherwise a local threaded scheduler with
-    ``n_jobs`` workers is used (the per-tile work releases the GIL).
-
-    If you invoke this function from inside a dask worker task (e.g.,
-    via ``client.submit(calculate_tiling_qc, ...)``), wrap the call in
-    ``distributed.secede`` / ``distributed.rejoin`` to release the
-    worker slot before the inner tile tasks are submitted; without
-    that, the cluster can deadlock when all workers are busy holding
-    the outer job.
+    Tiles are processed on ``n_jobs`` threads in one process (the per-tile
+    work releases the GIL).
     """
     if labels_key not in sdata.labels:
         raise ValueError(f"Labels key '{labels_key}' not found, valid keys: {list(sdata.labels.keys())}")
@@ -540,8 +528,8 @@ def calculate_tiling_qc(
             max_contour_points=max_contour_points,
         )
 
-    # `_score_tile` is numba `nogil`, so threads scale (no process/pickle cost).
-    results = _run_tiled(specs, _process_one, n_jobs=n_jobs, kind="threads", desc="tiles")
+    # Only `_collinear_scan` inside `_score_tile` is numba `nogil`, so threads scale for that part alone.
+    results = _run_tiled(specs, _process_one, n_jobs=n_jobs)
 
     tile_dfs = [df for df in results if not df.empty]
 

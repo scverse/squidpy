@@ -12,16 +12,13 @@ never materialize the full image or label array.
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
 import xarray as xr
 from skimage.measure import regionprops
-from spatialdata._logging import logger as logg
-from tqdm.auto import tqdm
 
 from squidpy._utils import get_n_processes, thread_map
 from squidpy._validators import assert_non_negative, assert_positive
@@ -40,9 +37,8 @@ def _as_2d(arr: np.ndarray) -> np.ndarray:
 def _materialize(da_slice: xr.DataArray) -> np.ndarray:
     """Materialize a crop to numpy with the synchronous scheduler.
 
-    A bare ``.values`` inside a distributed worker would route ``.compute()`` back
-    to the scheduler and deadlock; forcing synchronous keeps the read worker-local.
-    No-op for numpy-backed arrays.
+    Tiles can run on a thread pool (``n_jobs``), so each read stays on its tile's thread
+    instead of going through dask's own pool. No-op for numpy-backed arrays.
     """
     return da_slice.compute(scheduler="synchronous").values
 
@@ -358,139 +354,16 @@ def _zero_non_owned(tile_labels: np.ndarray, owned_ids: frozenset[int]) -> None:
         tile_labels[~np.isin(tile_labels, owned_arr)] = 0
 
 
-# Tiled execution engine
-# ----------------------
-#
-# Shared by the tiled featurizers (calculate_image_features, calculate_tiling_qc):
-# run a per-tile function over `build_tile_specs` output across an appropriate
-# scheduler.  The two callers differ only in `kind`: tiling QC's per-tile work is
-# numba `nogil` (threads scale), while image featurization is GIL-bound Python
-# (needs processes).  Everything else - client detection, worker-count
-# resolution, streaming collection, progress - is common.
-
-
-def _has_distributed_client() -> bool:
-    """Return ``True`` iff a ``dask.distributed.Client`` is active in this process.
-
-    Mirrors the public dask idiom: if a Client is in scope, work submitted to it
-    runs there automatically.  ``ImportError`` guards a dask install without the
-    distributed extra; ``ValueError`` is what ``get_client`` raises when no
-    Client is active.
-    """
-    try:
-        from dask.distributed import get_client
-
-        get_client()
-    except (ImportError, ValueError):
-        return False
-    return True
-
-
-@contextlib.contextmanager
-def _local_cluster(n_workers: int) -> Iterator[Any]:
-    """A process-based ``LocalCluster`` whose spawned processes are reaped on exit.
-
-    Under Python 3.14, distributed can leave spawned worker/nanny processes alive
-    after teardown. An orphan that inherited this process's stdout/stderr keeps the
-    pipe open, so a consumer waiting for EOF (e.g. CI log capture) hangs forever.
-    Track the cluster's own children and reap any survivor as a backstop. See #1267.
-    """
-    import psutil  # ships with distributed
-    from dask.distributed import LocalCluster
-
-    self_proc = psutil.Process()
-    before = {c.pid for c in self_proc.children(recursive=True)}
-    cluster = LocalCluster(n_workers=n_workers, threads_per_worker=1, processes=True, dashboard_address=None)
-    try:
-        yield cluster
-    finally:
-        cluster.close()
-        # Reap any process the cluster spawned (workers, nannies, resource tracker)
-        # that outlived close(); leave the host app's pre-existing children untouched.
-        victims = [c for c in self_proc.children(recursive=True) if c.pid not in before]
-        for child in victims:
-            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-                child.kill()
-        psutil.wait_procs(victims, timeout=10)
-
-
-def _run_on_client(
-    client: Any,
-    specs: Sequence[Any],
-    process_fn: Callable[..., Any],
-    scatter: Sequence[Any],
-    desc: str,
-) -> list[Any]:
-    """Submit one task per spec to ``client`` and collect results in spec order.
-
-    ``scatter`` objects are sent to the workers once (broadcast) so their backing
-    graph is not re-embedded in every task. Each result is gathered and its future
-    released as it completes (``as_completed``), so worker memory is reclaimed
-    incrementally rather than pinning every per-tile result until the end.
-    """
-    from dask.distributed import as_completed
-
-    scattered = client.scatter(list(scatter), broadcast=True) if scatter else []
-    futures = [client.submit(process_fn, spec, *scattered, pure=False) for spec in specs]
-    order = {fut.key: i for i, fut in enumerate(futures)}
-    results: list[Any] = [None] * len(futures)
-    for fut, res in tqdm(as_completed(futures, with_results=True), total=len(futures), desc=desc):
-        results[order[fut.key]] = res
-        fut.release()  # the driver now holds the result; free the worker-side copy
-    return results
-
-
 def _run_tiled(
     specs: Sequence[Any],
-    process_fn: Callable[..., Any],
+    process_fn: Callable[[Any], Any],
     *,
     n_jobs: int | None = 1,
-    kind: Literal["threads", "processes"] = "processes",
-    scatter: Sequence[Any] = (),
-    desc: str = "tiles",
 ) -> list[Any]:
-    """Run ``process_fn(spec, *scatter)`` over tile ``specs``; return results in spec order.
+    """Run ``process_fn(spec)`` over tile ``specs`` on ``n_jobs`` threads; return results in spec order.
 
-    Engine selection: an active ``distributed.Client`` wins; else ``n_jobs`` (``1``/`None`
-    serial, ``-1`` all available cores, ``0`` and ``< -1`` errors) picks workers and
-    ``kind`` picks the scheduler -- ``"threads"`` for GIL-releasing work (numba
-    ``nogil``), ``"processes"`` for GIL-bound work (a ``LocalCluster``, since the
-    local multiprocessing scheduler does not fork). ``scatter`` holds large objects
-    passed after ``spec`` (broadcast once on the distributed path); ``process_fn``
-    must be picklable for ``kind="processes"``.
+    ``n_jobs``: ``1``/`None` is serial, ``-1`` all available cores, ``0`` and ``< -1`` raise.
+    The per-tile work has to release the GIL for the threads to scale.
     """
-    n = len(specs)
-
-    # An active Client always wins, regardless of `kind` or `n_jobs`.
-    if _has_distributed_client():
-        from dask.distributed import get_client
-
-        # Warn only when an explicit worker count is overridden; every negative value means
-        # "the default", so none of them count as explicit.
-        if n_jobs is not None and n_jobs > 1:
-            logg.warning("`n_jobs` is ignored when an active dask.distributed Client is in scope.")
-        return _run_on_client(get_client(), specs, process_fn, scatter, desc)
-
-    workers = get_n_processes(n_jobs)
-    # Never spin up more workers than tiles: idle workers only add process-startup
-    # and scatter cost. (n <= 1 also routes to the serial path below.)
-    workers = min(workers, n)
-
-    # GIL-bound work with >1 worker needs real worker processes: the local
-    # multiprocessing scheduler does not fork for this graph, so use a distributed
-    # LocalCluster. (dask's ProgressBar cannot observe a distributed cluster; the
-    # tqdm bar in _run_on_client drives progress there.)
-    if kind == "processes" and workers > 1 and n > 1:
-        from dask.distributed import Client
-
-        with _local_cluster(workers) as cluster, Client(cluster) as client:
-            return _run_on_client(client, specs, process_fn, scatter, desc)
-
-    # Local path: reuse the shared threaded map (serial for 1 worker / 1 tile,
-    # threads otherwise). Bind scatter into the closure rather than passing the
-    # dask-backed arrays as args -- otherwise the collection is materialized in
-    # full before the call, reading the whole image per tile instead of its crop.
-    def _task(spec):
-        return process_fn(spec, *scatter)
-
-    return thread_map(_task, specs, n_jobs=1 if n <= 1 else workers, show_progress_bar=True, unit=desc)
+    workers = min(get_n_processes(n_jobs), len(specs))  # never more threads than tiles
+    return thread_map(process_fn, specs, n_jobs=max(workers, 1), show_progress_bar=True, unit="tiles")
