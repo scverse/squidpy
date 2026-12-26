@@ -300,6 +300,25 @@ def test_spatial_autocorr_sparse_kurtosis_factor(dummy_adata: AnnData, monkeypat
     np.testing.assert_array_equal(with_factor[shallow], without[shallow])
 
 
+@pytest.mark.parametrize("two_tailed", [False, True])
+def test_moment_pval_monotone_with_kurtosis_factor(two_tailed: bool) -> None:
+    """The kurtosis factor depends on p, but p still falls as the score grows (no rank inversions)."""
+    from squidpy.gr._ppatterns import _moment_pval
+
+    z = np.linspace(0, 40, 4001)
+    for skew, kurt in ((0.8, 2.0), (2.0, 12.0), (4.0, 60.0), (7.4, 150.0)):
+        p = _moment_pval(
+            z,
+            0.0,
+            np.ones_like(z),
+            np.full_like(z, skew),
+            np.full_like(z, kurt),
+            sparse=np.ones_like(z, bool),
+            two_tailed=two_tailed,
+        )
+        assert (np.diff(p) <= 1e-15).all()
+
+
 def test_spatial_autocorr_self_loops(dummy_adata: AnnData) -> None:
     dummy_adata.obsp[Key.obsp.spatial_conn()].setdiag(1)
     df = spatial_autocorr(dummy_adata, mode="moran", copy=True)

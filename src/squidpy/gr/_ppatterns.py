@@ -202,9 +202,9 @@ def spatial_autocorr(
           `'moments'`) it comes from a Johnson S_U law matched to the exact randomisation mean, variance, skewness
           and kurtosis, or from a shifted lognormal where the kurtosis is too small for S_U. Against permutations this
           tail stayed within 1.5 times the nominal rate down to 1e-4. Where ``n_pairs < 10`` the kurtosis is raised
-          with the tail depth (by 0.135 per decade of p below about 3e-3), which brings these features to or below
-          the nominal rate, and the p-value is floored at 1e-5: such features are tied at the floor and cannot be
-          ranked by it.
+          with the tail depth (by 0.135 per decade of the p-value below about 3e-3, one- or two-tailed as requested),
+          which lowered the rate at 1e-4 of these features from 1.2 to 1.6 to 0.6 to 1.35 times nominal, and the
+          p-value is floored at 1e-5: such features are tied at the floor and cannot be ranked by it.
           Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
           pairs within that class (compound Poisson over lone pairs, chains and triangles). For 0/1 features `'I'`
@@ -369,6 +369,24 @@ _FLOOR_PAIRS, _P_FLOOR = 10, 1e-5
 _KURT_SLOPE, _KURT_FROM = 0.135, 2.55
 
 
+def _moment_pval(
+    score: NDArrayA,
+    expected: float,
+    var: NDArrayA,
+    skew: NDArrayA,
+    kurt: NDArrayA,
+    *,
+    sparse: NDArrayA,
+    two_tailed: bool,
+) -> NDArrayA:
+    """Moment-based p-value; for ``sparse`` features the kurtosis grows with the tail depth and p is floored."""
+    p = johnson_pval(score, expected, var, skew, kurt, two_tailed=two_tailed)
+    factor = 1 + _KURT_SLOPE * np.clip(-np.log10(np.maximum(p, 1e-300)) - _KURT_FROM, 0, None)
+    factor = np.where(sparse & np.isfinite(factor), factor, 1.0)
+    p = johnson_pval(score, expected, var, skew, kurt * factor, two_tailed=two_tailed)
+    return np.where(sparse, np.maximum(p, _P_FLOOR), p)
+
+
 def _library_size(adata: AnnData, *, method: str, counts_layer: str | None, layer: str | None) -> NDArrayA:
     """Total counts per observation, for depth residuals and the depth-aware join count."""
     if counts_layer is not None:
@@ -457,14 +475,15 @@ def _randomisation_columns(
     pair_rate = adj.nnz / (n * (n - 1))  # chance that two random observations are neighbours
     out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
     by_moments = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
-    pm = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed=two_tailed)
-    sparse = out["n_pairs"] < _FLOOR_PAIRS
-    factor = 1 + _KURT_SLOPE * np.clip(-np.log10(np.maximum(pm, 1e-300)) - _KURT_FROM, 0, None)
-    factor = np.where(sparse & np.isfinite(factor), factor, 1.0)
-    pm = johnson_pval(
-        score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"] * factor, two_tailed=two_tailed
+    pm = _moment_pval(
+        score,
+        expected,
+        out["var_rand"],
+        out["skew_rand"],
+        out["kurt_rand"],
+        sparse=out["n_pairs"] < _FLOOR_PAIRS,
+        two_tailed=two_tailed,
     )
-    pm = np.where(sparse, np.maximum(pm, _P_FLOOR), pm)
 
     # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
     m, joins, degsum = sums[:, 9], sums[:, 10], sums[:, 11]
