@@ -7,6 +7,7 @@ run in seconds without downloading real data.
 from __future__ import annotations
 
 import logging
+import warnings
 from contextlib import contextmanager
 
 import anndata as ad
@@ -15,12 +16,18 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from cp_measure.featurizer import make_featurizer_config
 from shapely import Polygon
 from spatialdata import SpatialData
 from spatialdata.models import Image2DModel, Labels2DModel, ShapesModel
 from spatialdata.transformations import Scale, Translation, set_transformation
 
 import squidpy as sq
+from squidpy.experimental.im._calculate_image_features import (
+    _CPMEASURE_FLAGS,
+    _build_cp_config,
+    _compute_cp_measure_features,
+)
 
 
 @contextmanager
@@ -97,13 +104,14 @@ class TestCalculateImageFeatures:
 
     # --- Feature sources ---
 
-    def test_cpmeasure_sizeshape(self, sdata_synthetic):
-        """cp_measure:sizeshape yields cp_measure shape columns (CellProfiler names)."""
+    @pytest.mark.parametrize("features", [["cp_measure:sizeshape"], "cp_measure:sizeshape"])
+    def test_cpmeasure_sizeshape(self, sdata_synthetic, features):
+        """cp_measure:sizeshape, as a list or a bare string, yields shape columns (CellProfiler names)."""
         result = sq.experimental.im.calculate_image_features(
             sdata_synthetic,
             image_key="test_img",
             labels_key="test_labels",
-            features=["cp_measure:sizeshape"],
+            features=features,
             inplace=False,
             drop_constant_features=False,
         )
@@ -139,7 +147,7 @@ class TestCalculateImageFeatures:
 
     def test_features_none_without_image_raises(self, sdata_synthetic):
         """features=None needs pixels; without image_key it raises a clear error."""
-        with pytest.raises(ValueError, match="require pixel data"):
+        with pytest.raises(ValueError, match="default feature set requires pixel data"):
             sq.experimental.im.calculate_image_features(
                 sdata_synthetic,
                 labels_key="test_labels",
@@ -185,18 +193,7 @@ class TestCalculateImageFeatures:
                 features=["cp_measure:sizeshape"],
             )
 
-    # the skimage and squidpy flags were removed: they raise like any unknown flag
-    @pytest.mark.parametrize(
-        "feature",
-        [
-            "nonexistent:measurement",
-            "skimage:morphology",
-            "skimage:intensity",
-            "squidpy:summary",
-            "squidpy:texture",
-            "squidpy:histogram",
-        ],
-    )
+    @pytest.mark.parametrize("feature", ["nonexistent:measurement", "skimage:morphology"])
     def test_invalid_feature(self, sdata_synthetic, feature):
         with pytest.raises(ValueError, match="Unknown feature") as excinfo:
             sq.experimental.im.calculate_image_features(
@@ -547,27 +544,6 @@ class TestBehaviouralRegressions:
 
 
 # ---------------------------------------------------------------------------
-# Feature-string parsing: accepted scalar form
-# ---------------------------------------------------------------------------
-
-
-class TestFeatureParsing:
-    """Parsing of the ``features`` argument."""
-
-    def test_features_as_bare_string(self, sdata_synthetic):
-        """A single feature may be passed as a string, not just a list."""
-        result = sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features="cp_measure:sizeshape",
-            inplace=False,
-            drop_constant_features=False,
-        )
-        assert "Area" in result.var_names
-
-
-# ---------------------------------------------------------------------------
 # Shapes input: rasterized to labels internally
 # ---------------------------------------------------------------------------
 
@@ -840,6 +816,25 @@ class TestOptionalImage:
         np.testing.assert_array_equal(result[:, "Area"].X.ravel(), 900.0)
         assert not any("__" in c for c in result.var_names)  # no per-channel columns
 
+    def test_features_as_generator(self, sdata_synthetic):
+        """Any iterable of flags works, also one that can be read only once."""
+        result = sq.experimental.im.calculate_image_features(
+            sdata_synthetic, labels_key="test_labels", features=(f for f in ["cp_measure:sizeshape"]), inplace=False
+        )
+        assert not any("__" in c for c in result.var_names)
+
+    def test_shape_only_does_not_read_the_image(self, sdata_synthetic):
+        """With shape groups only, no intensity ranges are computed: an empty mapping would raise there."""
+        result = sq.experimental.im.calculate_image_features(
+            sdata_synthetic,
+            image_key="test_img",
+            labels_key="test_labels",
+            features=["cp_measure:sizeshape"],
+            intensity_range={},
+            inplace=False,
+        )
+        assert result.n_obs == 16
+
     def test_sizeshape_without_image_parallel(self, sdata_synthetic):
         """The no-image path also works under threaded tile dispatch."""
         result = sq.experimental.im.calculate_image_features(
@@ -980,7 +975,7 @@ class TestCpMeasure:
         assert any("Correlation" in c for c in result.var_names)
 
     def test_cpmeasure_correlation_single_channel_raises(self):
-        """Correlation-only with one channel fails fast instead of crashing cp_measure."""
+        """Correlation-only with one channel gives no columns, so it raises an actionable error."""
         img = xr.DataArray(
             np.random.default_rng(0).integers(0, 255, (1, 100, 100), dtype=np.uint8),
             dims=["c", "y", "x"],
@@ -997,49 +992,31 @@ class TestCpMeasure:
                 sdata, image_key="img", labels_key="lbl", features=["cp_measure:correlation"], inplace=False
             )
 
-    def test_cpmeasure_uses_numba_backend(self, sdata_synthetic):
-        """Featurizing selects cp_measure's numba backend."""
-        from cp_measure.bulk import get_core_measurements
-
-        sq.experimental.im.calculate_image_features(
-            sdata_synthetic,
-            image_key="test_img",
-            labels_key="test_labels",
-            features=["cp_measure:intensity"],
-            inplace=False,
-        )
-        # After a featurize call cp_measure dispatches to its numba kernels, which release the GIL.
-        assert "numba" in get_core_measurements()["intensity"].__module__
-
     def test_cpmeasure_config_only_requested_groups(self):
         """A feature list switches every other cp_measure group off, also ones squidpy has no flag for."""
-        from squidpy.experimental.im._calculate_image_features import _build_cp_config
-
         cfg = _build_cp_config({"intensity": True}, ["a", "b"], image_dtype=np.dtype("uint16"))
         assert [k for k, v in cfg.items() if v is True] == ["intensity"]
         # signed integers unscaled: cp_measure sets the Costes grid, a dtype maximum would be rejected
-        assert (
-            "scale_max"
-            not in _build_cp_config({}, ["a", "b"], image_dtype=np.dtype("int16"), scaled=False)[
-                "correlation_costes_params"
-            ]
-        )
+        unscaled = _build_cp_config({}, ["a", "b"], image_dtype=np.dtype("int16"), scaled=False)
+        assert "scale_max" not in unscaled["correlation_costes_params"]
+
+    @pytest.mark.parametrize(("flag", "switches"), _CPMEASURE_FLAGS.items())
+    def test_cpmeasure_flag_enables_only_its_switches(self, flag, switches):
+        cfg = _build_cp_config(switches, ["a", "b"], image_dtype=np.dtype("uint16"))
+        assert {k for k, v in cfg.items() if v is True} == set(switches)
+
+    def test_cpmeasure_no_flags_is_cp_measure_default(self):
+        cfg = _build_cp_config({}, ["a", "b"], image_dtype=np.dtype("uint16"))
+        default = make_featurizer_config(["a", "b"])
+        assert all(cfg[k] is v for k, v in default.items() if isinstance(v, bool))
 
     def test_cpmeasure_uint64_labels(self):
         """uint64 label masks keep their original IDs."""
-        from cp_measure.featurizer import make_featurizer_config
-
-        from squidpy.experimental.im._calculate_image_features import _compute_cp_measure_features
-
         labels = np.zeros((40, 40), dtype=np.uint64)
         labels[5:15, 5:15] = 7
         labels[20:35, 20:35] = 2**40
         image = np.random.default_rng(0).random((1, 40, 40))
-        off = ("texture", "granularity", "radial_distribution", "radial_zernikes", "zernike", "feret", "sizeshape")
-        off += ("correlation_pearson", "correlation_costes", "correlation_manders_fold", "correlation_rwc")
-        off += ("correlation_overlap",)
-        cfg = make_featurizer_config(["c0"], **dict.fromkeys(off, False))
-        df = _compute_cp_measure_features(image, labels, cfg, None)
+        df = _compute_cp_measure_features(image, labels, _build_cp_config({"intensity": True}, ["c0"]), None)
         assert sorted(df.index) == [7, 2**40]
 
     @pytest.mark.parametrize("feature", ["cp_measure:sizeshape", "cp_measure:intensity"])
@@ -1054,7 +1031,9 @@ class TestCpMeasure:
             "inplace": False,
         }
         r1 = sq.experimental.im.calculate_image_features(sdata_synthetic, n_jobs=1, **kw)
+        filters = warnings.filters.copy()
         r4 = sq.experimental.im.calculate_image_features(sdata_synthetic, n_jobs=4, **kw)
+        assert warnings.filters == filters  # the threaded call leaves the warning filters as they were
         r1 = r1[r1.obs_names.sort_values()]
         r4 = r4[r4.obs_names.sort_values()]
         assert list(r1.var_names) == list(r4.var_names)

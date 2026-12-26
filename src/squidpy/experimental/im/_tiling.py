@@ -37,7 +37,7 @@ def _as_2d(arr: np.ndarray) -> np.ndarray:
 def _materialize(da_slice: xr.DataArray) -> np.ndarray:
     """Materialize a crop to numpy with the synchronous scheduler.
 
-    Tiles already run on a thread pool, so each read stays on its tile's thread
+    Tiles can run on a thread pool (``n_jobs``), so each read stays on its tile's thread
     instead of going through dask's own pool. No-op for numpy-backed arrays.
     """
     return da_slice.compute(scheduler="synchronous").values
@@ -359,7 +359,6 @@ def _run_tiled(
     process_fn: Callable[[Any], Any],
     *,
     n_jobs: int | None = 1,
-    desc: str = "tiles",
 ) -> list[Any]:
     """Run ``process_fn(spec)`` over tile ``specs`` on ``n_jobs`` threads; return results in spec order.
 
@@ -367,4 +366,4 @@ def _run_tiled(
     The per-tile work has to release the GIL for the threads to scale.
     """
     workers = min(get_n_processes(n_jobs), len(specs))  # never more threads than tiles
-    return thread_map(process_fn, specs, n_jobs=max(workers, 1), show_progress_bar=True, unit=desc)
+    return thread_map(process_fn, specs, n_jobs=max(workers, 1), show_progress_bar=True, unit="tiles")

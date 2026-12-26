@@ -18,7 +18,6 @@ from spatialdata import SpatialData, rasterize
 from spatialdata._logging import logger as logg
 from spatialdata.models import TableModel, get_channel_names
 from spatialdata.transformations import get_transformation
-from threadpoolctl import threadpool_limits
 
 from squidpy._validators import normalize_choice
 from squidpy.experimental.im._tiling import (
@@ -70,15 +69,8 @@ _GRANULARITY_PAD = 256
 # cp_measure correlation features need >=2 channels (they correlate channel pairs).
 _CP_CORRELATION_KEYS = frozenset(_CPMEASURE_FLAGS["cp_measure:correlation"])
 
-# cp_measure groups with per-channel (or channel-pair) columns; sizeshape, zernike and feret
-# are channel-independent and run from the labels alone.
-_CP_PER_CHANNEL = _CP_CORRELATION_KEYS | {
-    "intensity",
-    "texture",
-    "granularity",
-    "radial_distribution",
-    "radial_zernikes",
-}
+# cp_measure groups that run from the labels alone; every other group needs pixels.
+_CP_SHAPE_KEYS = frozenset({"sizeshape", "zernike", "feret"})
 
 
 # ---------------------------------------------------------------------------
@@ -86,12 +78,11 @@ _CP_PER_CHANNEL = _CP_CORRELATION_KEYS | {
 # ---------------------------------------------------------------------------
 
 
-def _parse_features(features: list[str] | str | None) -> dict[str, bool]:
-    """Turn feature flags into ``make_featurizer_config`` switches; ``{}`` is cp_measure's default set."""
+def _parse_features(features: list[str] | str | None) -> tuple[dict[str, bool], list[str]]:
+    """Turn feature flags into cp_measure switches (``{}`` is its default set) and list the flags that need pixels."""
     if features is None:
-        return {}
-    if isinstance(features, str):
-        features = [features]
+        return {}, []
+    features = [features] if isinstance(features, str) else list(features)
     if not features:
         raise ValueError(
             "No features requested. Pass a non-empty `features` list "
@@ -100,17 +91,8 @@ def _parse_features(features: list[str] | str | None) -> dict[str, bool]:
     for f in features:
         if f not in _CPMEASURE_FLAGS:
             raise ValueError(f"Unknown feature: '{f}'. Available: {sorted(_CPMEASURE_FLAGS)}.")
-    return {k: v for f in features for k, v in _CPMEASURE_FLAGS[f].items()}
-
-
-def _image_requiring_features(cp_flags: dict[str, bool]) -> list[str]:
-    """Requested flags that need pixel data (the per-channel groups)."""
-    # Empty cp_flags is cp_measure's default set, which includes the per-channel groups.
-    return [
-        flag
-        for flag, kwargs in _CPMEASURE_FLAGS.items()
-        if kwargs.keys() & _CP_PER_CHANNEL and (not cp_flags or kwargs.keys() <= cp_flags.keys())
-    ]
+    cp_flags = {k: v for f in features for k, v in _CPMEASURE_FLAGS[f].items()}
+    return cp_flags, [f for f in features if not _CPMEASURE_FLAGS[f].keys() <= _CP_SHAPE_KEYS]
 
 
 # ---------------------------------------------------------------------------
@@ -123,8 +105,8 @@ def _build_cp_config(
 ) -> dict[str, Any]:
     """Build a cp_measure featurizer config from parsed flags.
 
-    Empty ``cp_flags`` (the default-all case) gives cp_measure's default feature set.
-    Otherwise only the explicitly requested features are turned on. ``scaled`` says whether
+    Empty ``cp_flags`` gives cp_measure's default feature set. Otherwise only the
+    requested features are on, also among groups squidpy has no flag for. ``scaled`` says whether
     the image reaches cp_measure as floats scaled to 0-1 (see ``intensity_range``).
     """
     integer = image_dtype is not None and np.dtype(image_dtype).kind in "ui"
@@ -137,11 +119,9 @@ def _build_cp_config(
         scale_max = min(int(np.iinfo(image_dtype).max), 2**32 - 1) if integer else 65535
         costes = {"correlation_costes_params": {"scale_max": scale_max}}
     config = make_featurizer_config(channel_names, **costes)
-    if not cp_flags:
-        return config
-    # Every on/off switch cp_measure knows starts off, then the requested ones are enabled.
-    switches = dict.fromkeys((k for k, v in config.items() if isinstance(v, bool)), False)
-    return make_featurizer_config(channel_names, **{**switches, **cp_flags}, **costes)
+    if cp_flags:
+        config.update({k: cp_flags.get(k, False) for k, v in config.items() if isinstance(v, bool)})
+    return config
 
 
 # ---------------------------------------------------------------------------
@@ -222,11 +202,8 @@ def _compute_cp_measure_features(
         tile_image -= low
         tile_image *= inv
         np.clip(tile_image, 0, 1, out=tile_image)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        # Batched API: image (B, C, Y, X), masks (B, M, Y, X). cp_measure uses numba when it is installed,
-        # relabels sparse IDs itself and reports the original ones.
-        data, columns, rows = featurize(tile_image[np.newaxis], tile_labels[np.newaxis, np.newaxis], cp_config)
+    # Batched API: image (B, C, Y, X), masks (B, M, Y, X); rows carry the original label IDs as plain ints.
+    data, columns, rows = featurize(tile_image[np.newaxis], tile_labels[np.newaxis, np.newaxis], cp_config)
     return pd.DataFrame(data, index=[label for _, _, label in rows], columns=columns)
 
 
@@ -682,7 +659,7 @@ def calculate_image_features(
         Key under which to store the result in ``sdata.tables``. If ``None``, the key is
         derived from the region and, when an image is used, the image key:
         ``f"morphology_{labels_key or shapes_key}_{image_key}"``
-        (or ``f"morphology_{labels_key or shapes_key}"`` for a run without an
+        (or ``f"morphology_{labels_key}"`` for a run without an
         image). This keeps per-region / per-image runs from clobbering each other.
     invalid_as_zero
         If ``True``, replace ``inf``/``NaN`` with zero. ``False`` keeps
@@ -690,21 +667,21 @@ def calculate_image_features(
     intensity_range
         How the image is scaled to 0-1 before cp_measure, which, like CellProfiler, works on 0-1 images: its
         texture features quantize them into 256 gray levels. ``"auto"`` (default) maps each channel from 0 to its
-        99.9th percentile, estimated once on the whole image, and clips above it. Without this, a 16-bit image is
-        mapped by its full dtype range, and a channel that uses a small part of it (common for fluorescence) falls
-        into one or two gray levels in most cells, whose texture is then undefined (``NaN``). A mapping of channel
-        name to ``(low, high)`` sets the ranges explicitly; ``None`` passes the image unchanged, and cp_measure
-        then maps 8- to 32-bit integer images by their dtype range and takes float images as they are. Intensity
-        features are on the scaled 0-1 range.
+        99.9th percentile, estimated once on the whole image, and clips above it. A mapping of channel name to
+        ``(low, high)`` sets the ranges explicitly. ``None`` passes the image unchanged: cp_measure then maps 8- to
+        32-bit integer images by their dtype range, takes float images as they are and rejects 64-bit integer
+        images (use ``"auto"`` or explicit ranges). On the dtype range, a channel that uses a small part of 16 bits
+        (common for fluorescence) falls into one or two gray levels in most cells, whose texture is then undefined
+        (``NaN``). Intensity features are on the scaled 0-1 range.
     drop_constant_features
         If ``True``, drop zero-variance feature columns (they break
         scaling/PCA downstream). Applied per call and skipped for a single cell;
         when comparing samples, prefer dropping constants on the concatenated
         table so column sets stay aligned.
     n_jobs
-        Number of threads for tile featurization (``-1`` uses all cores).
-        ``1`` runs serially; ``0`` and values below ``-1`` raise. The threads
-        share one process, and each featurizes one tile at a time.
+        Number of tiles featurized at the same time, on threads of one process
+        (``-1`` uses all cores); ``0`` and values below ``-1`` raise. cp_measure
+        may use a few threads of its own within a tile, also with ``n_jobs=1``.
     inplace
         If ``True``, store result in ``sdata.tables``.  Otherwise return it.
 
@@ -723,9 +700,6 @@ def calculate_image_features(
     the lower (fine-granule) bins close to an untiled run; the higher bins
     depend on image context far beyond any tile (as they do across CellProfiler
     fields of view) and still vary with ``tile_size``.
-
-    BLAS/OpenMP threads are limited to 1 during featurization to avoid
-    oversubscription.
 
     Returns
     -------
@@ -753,18 +727,19 @@ def calculate_image_features(
     ...     sdata, labels_key="cells", features=["cp_measure:sizeshape"]
     ... )  # doctest: +SKIP
 
-    That table is stored in ``sdata.tables["morphology_cells"]`` (the key is
+    The last call stores its table in ``sdata.tables["morphology_cells"]`` (the key is
     derived from the region/image keys; see ``key_added``).
     """
     # --- Parse & validate ---
-    cp_flags = _parse_features(features)
+    cp_flags, pixel_flags = _parse_features(features)
 
     # cp_measure's shape groups run from the labels alone; everything else needs
     # an image.  Reject the cases that genuinely cannot proceed.
-    needs_image = _image_requiring_features(cp_flags)
+    needs_image = features is None or bool(pixel_flags)
     if image_key is None:
         if needs_image:
-            raise ValueError(f"Features {needs_image} require pixel data; pass `image_key`.")
+            what = f"Features {pixel_flags} require" if pixel_flags else "The default feature set requires"
+            raise ValueError(f"{what} pixel data; pass `image_key`.")
         if shapes_key is not None:
             raise ValueError("`shapes_key` requires `image_key` (rasterization needs the image grid).")
         if channels is not None:
@@ -779,6 +754,8 @@ def calculate_image_features(
         channels=channels,
         align_mode=align_mode,
     )
+    if not needs_image:  # shape groups only: the image gave the grid, its pixels are never read
+        image_da, channel_names = None, []
 
     # Warn when per-channel features would be named by positional index because
     # the image carries the default integer channel names (0, 1, ...).
@@ -789,8 +766,7 @@ def calculate_image_features(
             f"`Image2DModel.parse(..., c_coords=[...])` for marker-named features."
         )
 
-    # Correlation-only cp_measure with a single channel produces no features and
-    # would crash cp_measure downstream; fail fast with an actionable message.
+    # Correlation alone on a single channel gives no columns; fail with an actionable message.
     if cp_flags and set(cp_flags) <= _CP_CORRELATION_KEYS and len(channel_names) < 2:
         raise ValueError(
             f"cp_measure correlation features require >=2 channels; got {len(channel_names)}. "
@@ -817,7 +793,7 @@ def calculate_image_features(
     # --- Tile ---
     # overlap_margin="auto" crops each tile to its owned cells' bounding boxes (+1 px);
     # not exposed -- a fixed margin either truncates boundary cells or wastes reads.
-    granularity = not cp_flags or cp_flags.get("granularity", False)
+    granularity = cp_config["granularity"]
     specs = build_tile_specs(
         (H, W),
         cell_info,
@@ -835,18 +811,16 @@ def calculate_image_features(
             tile_img = np.empty((0, *tile_lbl.shape), np.float32)  # no channels: cp_measure shape groups only
         else:
             tile_img, tile_lbl = extract_tile_lazy(image_da, labels_da, spec)
-        cell_ids = np.unique(tile_lbl)
-        cell_ids = cell_ids[cell_ids != 0]
-        if len(cell_ids) == 0:
+        if not tile_lbl.any():
             return pd.DataFrame()
-        df = _compute_cp_measure_features(tile_img, tile_lbl, cp_config, channel_ranges).reindex(cell_ids)
+        df = _compute_cp_measure_features(tile_img, tile_lbl, cp_config, channel_ranges)
         # Report positions in the labels' pixel grid, not the tile crop's. The output
         # is float32, so cast here: half the memory per tile.
         return _shift_positions(df, origin[0] + spec.crop[0], origin[1] + spec.crop[1]).astype(np.float32)
 
-    # One BLAS/OpenMP thread: cp_measure's few BLAS-backed values stay independent of n_jobs, no oversubscription.
-    with threadpool_limits(limits=1):
-        results = _run_tiled(specs, _process_one, n_jobs=n_jobs, desc="tiles")
+    # Suppressed here, not per tile: the filter list is process-wide and tiles run concurrently.
+    with warnings.catch_warnings(action="ignore"):
+        results = _run_tiled(specs, _process_one, n_jobs=n_jobs)
 
     tile_dfs = [df for df in results if not df.empty]
 

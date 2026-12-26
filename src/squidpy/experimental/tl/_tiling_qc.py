@@ -528,8 +528,8 @@ def calculate_tiling_qc(
             max_contour_points=max_contour_points,
         )
 
-    # `_score_tile` is numba `nogil`, so threads scale.
-    results = _run_tiled(specs, _process_one, n_jobs=n_jobs, desc="tiles")
+    # Only `_collinear_scan` inside `_score_tile` is numba `nogil`, so threads scale for that part alone.
+    results = _run_tiled(specs, _process_one, n_jobs=n_jobs)
 
     tile_dfs = [df for df in results if not df.empty]
 
