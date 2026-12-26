@@ -11,7 +11,7 @@ from pandas.testing import assert_frame_equal
 
 from squidpy._constants._pkg_constants import Key
 from squidpy.gr import co_occurrence, spatial_autocorr
-from squidpy.gr._ppatterns import _find_min_max, _occur_count
+from squidpy.gr._ppatterns import _analytic_pval, _find_min_max, _occur_count, _p_value_calc
 
 MORAN_K = "moranI"
 GEARY_C = "gearyC"
@@ -281,3 +281,114 @@ def test_use_raw(dummy_adata: AnnData):
     df = spatial_autocorr(dummy_adata, use_raw=True, copy=True)
 
     np.testing.assert_equal(sorted(df.index), sorted(var_names))
+
+
+class _DirtyEmptyNumpy:
+    """NumPy proxy that fills floating-point ``empty`` buffers with a non-NaN sentinel."""
+
+    def empty(self, *args: Any, **kwargs: Any) -> np.ndarray:
+        arr = np.empty(*args, **kwargs)
+        if np.issubdtype(arr.dtype, np.floating):
+            arr.fill(42.0)
+        return arr
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(np, name)
+
+
+@pytest.mark.parametrize("mode", ["moran", "geary"])
+@pytest.mark.parametrize("two_tailed", [False, True])
+def test_analytic_pval_nan_score(
+    dummy_adata: AnnData,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["moran", "geary"],
+    two_tailed: bool,
+):
+    """NaN scores must yield NaN in pval_norm and pval_z_sim, not uninitialized memory."""
+    monkeypatch.setattr("squidpy.gr._ppatterns.np", _DirtyEmptyNumpy())
+
+    weights = dummy_adata.obsp["spatial_connectivities"]
+    expected = -1.0 / (weights.shape[0] - 1) if mode == "moran" else 1.0
+    params = {"mode": mode, "expected": expected, "two_tailed": two_tailed}
+    score = np.array([np.nan, expected + 0.1, expected - 0.1, np.nan])
+
+    p_norm, _ = _analytic_pval(score, weights, params)
+    assert np.isnan(p_norm[0])
+    assert np.isnan(p_norm[3])
+    assert np.all(np.isfinite(p_norm[[1, 2]]))
+    assert np.all((p_norm[[1, 2]] >= 0.0) & (p_norm[[1, 2]] <= 1.0))
+
+    rng = np.random.default_rng(0)
+    sims = rng.normal(loc=expected, scale=0.05, size=(10, score.shape[0]))
+    sims[:, 0] = np.nan
+    sims[:, 3] = 0.0  # zero-variance permutations also produce NaN z_sim
+    results = _p_value_calc(score, sims, weights, params)
+    assert np.isnan(results["pval_norm"][0])
+    assert np.isnan(results["pval_norm"][3])
+    assert np.isnan(results["pval_z_sim"][0])
+    assert np.isnan(results["pval_z_sim"][3])
+    assert np.all(np.isfinite(results["pval_z_sim"][[1, 2]]))
+
+
+@pytest.mark.parametrize("mode", ["moran", "geary"])
+@pytest.mark.parametrize("n_perms", [None, 10])
+def test_spatial_autocorr_constant_features_nan_pval(
+    dummy_adata: AnnData,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["moran", "geary"],
+    n_perms: int | None,
+):
+    """Constant features with NaN scores must produce NaN pval_norm and pval_z_sim."""
+    monkeypatch.setattr("squidpy.gr._ppatterns.np", _DirtyEmptyNumpy())
+
+    adata = dummy_adata.copy()
+    X = adata.X.toarray() if hasattr(adata.X, "toarray") else np.array(adata.X, copy=True)
+    X[:, 0] = 0.0
+    X[:, 1] = 5.0
+    adata.X = X
+
+    const_genes = list(adata.var_names[:2])
+    var_genes = list(adata.var_names[2:6])
+    stat_col = "I" if mode == "moran" else "C"
+
+    df = spatial_autocorr(
+        adata,
+        mode=mode,
+        genes=const_genes + var_genes,
+        n_perms=n_perms,
+        n_jobs=1,
+        rng=np.random.default_rng(0),
+        copy=True,
+    )
+
+    assert df.loc[const_genes, stat_col].isna().all()
+    assert df.loc[const_genes, "pval_norm"].isna().all()
+    assert df.loc[const_genes, "pval_norm_fdr_bh"].isna().all()
+    assert np.all(np.isfinite(df.loc[var_genes, "pval_norm"]))
+    assert np.all(np.isfinite(df.loc[var_genes, "pval_norm_fdr_bh"]))
+    if n_perms is not None:
+        assert df.loc[const_genes, "pval_z_sim"].isna().all()
+        assert df.loc[const_genes, "pval_z_sim_fdr_bh"].isna().all()
+        assert np.all(np.isfinite(df.loc[var_genes, "pval_z_sim"]))
+        assert np.all(np.isfinite(df.loc[var_genes, "pval_z_sim_fdr_bh"]))
+
+
+@pytest.mark.parametrize("mode", ["moran", "geary"])
+def test_spatial_autocorr_all_constant_features(
+    dummy_adata: AnnData,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["moran", "geary"],
+):
+    """All-constant features must return NaN p-values and FDR values without raising."""
+    monkeypatch.setattr("squidpy.gr._ppatterns.np", _DirtyEmptyNumpy())
+
+    adata = dummy_adata.copy()
+    adata.X = np.zeros_like(adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X)
+    genes = list(adata.var_names[:3])
+    stat_col = "I" if mode == "moran" else "C"
+
+    df = spatial_autocorr(adata, mode=mode, genes=genes, n_perms=None, n_jobs=1, copy=True)
+
+    assert df[stat_col].isna().all()
+    assert df["pval_norm"].isna().all()
+    assert df["pval_norm_fdr_bh"].isna().all()
