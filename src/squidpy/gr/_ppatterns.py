@@ -264,7 +264,11 @@ def spatial_autocorr(
 
     if corr_method is not None:
         for pv in filter(lambda x: "pval" in x, df.columns):
-            _, pvals_adj, _, _ = multipletests(df[pv].values, alpha=0.05, method=corr_method)
+            pvals = df[pv].values
+            pvals_adj = np.full(pvals.shape, np.nan)
+            valid = ~np.isnan(pvals)
+            if np.any(valid):
+                _, pvals_adj[valid], _, _ = multipletests(pvals[valid], alpha=0.05, method=corr_method)
             df[f"{pv}_{corr_method}"] = pvals_adj
 
     df.sort_values(by=params["stat"], ascending=params["ascending"], inplace=True)
@@ -465,7 +469,7 @@ def _p_value_calc(
     e_score_sim = sims.sum(axis=0) / n_perms
     se_score_sim = sims.std(axis=0)
     z_sim = (score - e_score_sim) / se_score_sim
-    p_z_sim = np.empty(z_sim.shape)
+    p_z_sim = np.full(z_sim.shape, np.nan)
 
     p_z_sim[z_sim > 0] = 1 - stats.norm.cdf(z_sim[z_sim > 0])
     p_z_sim[z_sim <= 0] = stats.norm.cdf(z_sim[z_sim <= 0])
@@ -509,7 +513,7 @@ def _analytic_pval(score: NDArrayA, g: spmatrix | NDArrayA, params: dict[str, An
     seScore_norm = Vscore_norm ** (1 / 2.0)
 
     z_norm = (score - params["expected"]) / seScore_norm
-    p_norm = np.empty(score.shape)
+    p_norm = np.full(score.shape, np.nan)
     p_norm[z_norm > 0] = 1 - stats.norm.cdf(z_norm[z_norm > 0])
     p_norm[z_norm <= 0] = stats.norm.cdf(z_norm[z_norm <= 0])
 
