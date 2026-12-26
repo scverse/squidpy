@@ -284,6 +284,22 @@ def test_spatial_autocorr_pval_floor(dummy_adata: AnnData, monkeypatch: pytest.M
     assert spatial_autocorr(dummy_adata, mode="moran", genes="0", copy=True).at["0", "pval_rand"] == 1e-5
 
 
+def test_spatial_autocorr_sparse_kurtosis_factor(dummy_adata: AnnData, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Below _FLOOR_PAIRS the kurtosis grows with the tail depth, so small p get larger and p above ~3e-3 stay."""
+    dummy_adata.X[:, 0] = dummy_adata.obsm[Key.obsm.spatial][:, 0] + np.random.default_rng(0).normal(
+        0, 40, dummy_adata.n_obs
+    )
+    monkeypatch.setattr("squidpy.gr._ppatterns._P_FLOOR", 0.0)
+    monkeypatch.setattr("squidpy.gr._ppatterns._FLOOR_PAIRS", np.inf)
+    with_factor = spatial_autocorr(dummy_adata, mode="moran", copy=True)["pval_rand"]
+    monkeypatch.setattr("squidpy.gr._ppatterns._KURT_SLOPE", 0.0)
+    without = spatial_autocorr(dummy_adata, mode="moran", copy=True)["pval_rand"]
+    deep, shallow = without < 1e-3, without > 3e-3
+    assert deep.any() and shallow.any()
+    assert (with_factor[deep] > without[deep]).all()
+    np.testing.assert_array_equal(with_factor[shallow], without[shallow])
+
+
 def test_spatial_autocorr_self_loops(dummy_adata: AnnData) -> None:
     dummy_adata.obsp[Key.obsp.spatial_conn()].setdiag(1)
     df = spatial_autocorr(dummy_adata, mode="moran", copy=True)

@@ -201,8 +201,9 @@ def spatial_autocorr(
           tail when `'I'` is below its expectation. Where ``n_eff >= 10`` and ``n_pairs >= 0.25`` (`'test'` is
           `'moments'`) it comes from a Johnson S_U law matched to the exact randomisation mean, variance, skewness
           and kurtosis, or from a shifted lognormal where the kurtosis is too small for S_U. Against permutations this
-          tail stayed within 1.5 times the nominal rate down to 1e-4. Where ``n_pairs < 10`` it is not accurate
-          below that, so the p-value is floored at 1e-5 there: such features are tied at the floor and cannot be
+          tail stayed within 1.5 times the nominal rate down to 1e-4. Where ``n_pairs < 10`` the kurtosis is raised
+          with the tail depth (by 0.135 per decade of p below about 3e-3), which brings these features to or below
+          the nominal rate, and the p-value is floored at 1e-5: such features are tied at the floor and cannot be
           ranked by it.
           Sparser features (`'join_count'`) are tested on whether the observations of their smaller class (nonzero or
           zero) are neighbours more often than at random, ignoring the values: the tail of the number of neighbouring
@@ -361,9 +362,11 @@ def spatial_autocorr(
 # 10 effective observations, and at least 0.25 expected neighbouring pairs among them. Below 0.5 pairs the fit held only
 # down to p = 1e-5 on HD 8 um (10^8 permutations), so p is floored there; a gate of 0.5 would drop 0.8% of real calls.
 _MIN_EFFECTIVE_N, _MIN_NEIGHBOUR_PAIRS = 10, 0.25
-# Below 10 expected pairs the fitted tail is within about 1.5x of exact at 1e-4, but 1.2x to 2.6x too small at 1e-5
-# and worse below (single-gene shuffles and spot-shuffled data sets), so smaller p-values are reported as 1e-5.
+# Below 10 expected pairs the S_U tail with the exact kurtosis is too light: the kurtosis that matches the exact tail
+# grows with the tail depth. Fitted on deep single-gene shuffles (263 genes, 75th percentile): factor 1 + 0.135 per
+# decade of p below 2.8e-3. p-values below 1e-5 are still reported as 1e-5 there (not checked further).
 _FLOOR_PAIRS, _P_FLOOR = 10, 1e-5
+_KURT_SLOPE, _KURT_FROM = 0.135, 2.55
 
 
 def _library_size(adata: AnnData, *, method: str, counts_layer: str | None, layer: str | None) -> NDArrayA:
@@ -455,7 +458,13 @@ def _randomisation_columns(
     out["n_pairs"] = out["n_eff"] * (out["n_eff"] - 1) / 2 * pair_rate
     by_moments = (out["n_eff"] >= _MIN_EFFECTIVE_N) & (out["n_pairs"] >= _MIN_NEIGHBOUR_PAIRS)
     pm = johnson_pval(score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"], two_tailed=two_tailed)
-    pm = np.where(out["n_pairs"] < _FLOOR_PAIRS, np.maximum(pm, _P_FLOOR), pm)
+    sparse = out["n_pairs"] < _FLOOR_PAIRS
+    factor = 1 + _KURT_SLOPE * np.clip(-np.log10(np.maximum(pm, 1e-300)) - _KURT_FROM, 0, None)
+    factor = np.where(sparse & np.isfinite(factor), factor, 1.0)
+    pm = johnson_pval(
+        score, expected, out["var_rand"], out["skew_rand"], out["kurt_rand"] * factor, two_tailed=two_tailed
+    )
+    pm = np.where(sparse, np.maximum(pm, _P_FLOOR), pm)
 
     # Join count within the minority class (nonzero or zero observations), for features below the cut-offs
     m, joins, degsum = sums[:, 9], sums[:, 10], sums[:, 11]
