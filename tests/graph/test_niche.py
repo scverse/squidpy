@@ -544,6 +544,8 @@ def test_no_flavor_takes_a_library_key(flavor, kwargs):
 )
 def test_the_umbrella_still_fits_per_library_and_warns(flavor, kwargs):
     "Released with library_key, so until v1.9.0 it keeps v1.8.3's behaviour and says it is going."
+    if flavor == "spatialleiden":
+        pytest.importorskip("spatialleiden")
     adata = _tiny(n=40, libraries=["a"] * 20 + ["b"] * 18 + [None] * 2)
     with pytest.warns(FutureWarning, match=r"'library_key' is deprecated") as caught:
         calculate_niche(adata, flavor=flavor, library_key="library", rng=0, **kwargs)
@@ -603,6 +605,8 @@ def test_niche_categories_are_in_numeric_order():
 @pytest.mark.parametrize("flavor", ["neighborhood", "utag", "cellcharter", "spatialleiden"])
 def test_niche_labels_are_strings_on_every_flavor(flavor, min_niche_size):
     "spatialleiden writes its own column, and used to leave integers there unless min_niche_size relabeled it."
+    if flavor == "spatialleiden":
+        pytest.importorskip("spatialleiden")
     adata = _tiny(n=60)
     neighbors(adata, n_neighbors=8, use_rep="X")
     calculate_niche(
@@ -616,6 +620,8 @@ def test_niche_labels_are_strings_on_every_flavor(flavor, min_niche_size):
 @pytest.mark.parametrize("flavor", ["neighborhood", "utag", "cellcharter", "spatialleiden"])
 def test_min_niche_size_is_not_reported_unused(flavor, caplog):
     "Every flavor applies it, so no flavor should call it unused."
+    if flavor == "spatialleiden":
+        pytest.importorskip("spatialleiden")
     adata = _tiny(n=60)
     neighbors(adata, n_neighbors=8, use_rep="X")
     with caplog.at_level(logging.WARNING):
