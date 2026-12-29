@@ -1,12 +1,40 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
 
 from squidpy.gr import ripley
 
 CLUSTER_KEY = "leiden"
+
+
+@pytest.mark.parametrize("mode", ["F", "G"])
+@pytest.mark.parametrize(("kwargs", "k"), [({}, 2), ({"n_neigh": 1}, 1), ({"n_neigh": 3}, 3)])
+def test_ripley_simulation_neighbors(mocker, mode: str, kwargs: dict, k: int):
+    # Each query has exactly one neighbor within 0.75, so the pooled fraction is 1/k.
+    points = np.array([[0, 0], [1, 0], [0, 1]], dtype=float)
+    coords = np.vstack([points - 0.05, points + 0.05])
+    clusters = pd.Categorical(["a"] * 3 + ["b"] * 3)
+    adata = AnnData(np.zeros((6, 1)), obs={"cluster": clusters}, obsm={"spatial": coords})
+    mocker.patch("squidpy.gr._ripley._ppp", return_value=points)
+
+    res = ripley(
+        adata,
+        cluster_key="cluster",
+        mode=mode,
+        n_simulations=1,
+        n_observations=3,
+        max_dist=1.5,
+        n_steps=3,
+        copy=True,
+        **kwargs,
+    )
+
+    for key in (f"{mode}_stat", "sims_stat"):
+        stats = res[key].set_index("bins")
+        np.testing.assert_allclose(stats.loc[0.75, "stats"], 1 / k)
 
 
 def test_ripley_L_unsupported_metric_raises(adata_ripley: AnnData):

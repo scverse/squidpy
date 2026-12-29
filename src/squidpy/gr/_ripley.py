@@ -70,10 +70,15 @@ def ripley(
 
         F(t),G(t)=P( d_{i,j} \le t )
 
-    Where :math:`d_{i,j}` represents:
+    For the observed curves, :math:`d_{i,j}` represents:
 
-        - distances to a random Spatial Poisson Point Process for `'F'`.
-        - distances to any other point of the dataset for `'G'`.
+        - distances from random locations to points in the cluster for `'F'`.
+        - distances from points outside the cluster to points in the cluster for `'G'`.
+
+    .. note::
+        Squidpy 1.8.5 used only the nearest neighbor in F and G simulations.
+        For `n_neigh > 1`, observed curves are unchanged, but simulated curves
+        and p-values can differ from those in 1.8.5.
 
     `'L'` we first need to compute :math:`K(t)`, which is defined as:
 
@@ -103,7 +108,11 @@ def ripley(
         For Ripley's L specifically, only metrics supported by :class:`sklearn.neighbors.KDTree`
         are valid (see its ``valid_metrics`` attribute).
     n_neigh
-        Number of neighbors to consider for the KNN graph.
+        For `'F'` and `'G'`, both observed and simulated curves pool distances to the
+        first `n_neigh` neighbors of each query point. The default pools the two nearest
+        neighbors. Use `n_neigh=1` for the standard nearest-neighbor distance.
+        Must not exceed the size of the smallest cluster or `n_observations`.
+        Ignored for `'L'`.
     n_simulations
         How many simulations to run for computing p-values.
     n_observations
@@ -173,11 +182,11 @@ def ripley(
         random_i = _ppp(hull, n_simulations=1, n_observations=n_observations, rng=sim_rngs[i])
         if mode == "F":
             tree_i = NearestNeighbors(metric=metric, n_neighbors=n_neigh).fit(random_i)
-            distances_i, _ = tree_i.kneighbors(random, n_neighbors=1)
+            distances_i, _ = tree_i.kneighbors(random, n_neighbors=n_neigh)
             _, stats_i = _f_g_function(distances_i.squeeze(), support)
         elif mode == "G":
             tree_i = NearestNeighbors(metric=metric, n_neighbors=n_neigh).fit(random_i)
-            distances_i, _ = tree_i.kneighbors(coordinates, n_neighbors=1)
+            distances_i, _ = tree_i.kneighbors(coordinates, n_neighbors=n_neigh)
             _, stats_i = _f_g_function(distances_i.squeeze(), support)
         else:
             _, stats_i = _l_function(random_i, support, N, area, metric)
