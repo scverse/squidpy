@@ -10,6 +10,7 @@ from sklearn.preprocessing import normalize
 from statsmodels.stats.multitest import multipletests
 
 from squidpy.gr import spatial_autocorr
+from squidpy.gr._ppatterns import _g_moments, _geary_randomization_variance
 
 
 def _fixture() -> AnnData:
@@ -49,6 +50,35 @@ def test_randomization_against_exhaustive_permutations(storage, transform, two_t
     p = 2 * stats.norm.sf(abs(z)) if two_tailed else stats.norm.cdf(z)
     np.testing.assert_allclose(result["pval_rand"], p)
     np.testing.assert_allclose(result["pval_rand_fdr_bh"], multipletests(p, method="fdr_bh")[1])
+
+
+def test_geary_variance_sums_duplicate_indices_without_mutating_input():
+    w = _fixture().obsp["spatial_connectivities"]
+    # Two entries in column 0 represent a single observation with value 3.
+    vals = sparse.csr_matrix(([1.0, 2.0, 1.0], [0, 0, 4], [0, 3]), shape=(1, 6))
+    original = vals.copy()
+    expected = _all_geary_scores(np.array([3.0, 0, 0, 0, 1, 0]), w.toarray()).var()
+
+    variance = _geary_randomization_variance(vals, _g_moments(w))
+
+    np.testing.assert_allclose(variance, [expected])
+    np.testing.assert_array_equal(vals.data, original.data)
+    np.testing.assert_array_equal(vals.indices, original.indices)
+    np.testing.assert_array_equal(vals.indptr, original.indptr)
+
+
+def test_geary_variance_constant_features_in_sparse_matrix():
+    adata = _fixture()
+    w = adata.obsp["spatial_connectivities"]
+    # The first zero row is empty, the second stores one explicit zero.
+    zeros = sparse.csr_matrix(([0.0], [2], [0, 0, 1]), shape=(2, 6))
+    vals = sparse.vstack([zeros, np.full((1, 6), 0.1), adata.X.T[:1]], format="csr")
+    expected = _all_geary_scores(adata.X[:, 0], w.toarray()).var()
+
+    with np.errstate(divide="raise", invalid="raise"):
+        variance = _geary_randomization_variance(vals, _g_moments(w))
+
+    np.testing.assert_allclose(variance, [np.nan, np.nan, np.nan, expected], equal_nan=True)
 
 
 def test_geary_fixed_direction_and_zero_randomization_variance():
