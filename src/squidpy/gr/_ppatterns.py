@@ -12,7 +12,7 @@ from anndata import AnnData
 from scanpy import logging as logg
 from scanpy.metrics import gearys_c, morans_i
 from scipy import stats
-from scipy.sparse import spmatrix
+from scipy.sparse import csr_matrix, issparse, spmatrix
 from scipy.spatial import cKDTree
 from sklearn.metrics import pairwise_distances
 from sklearn.preprocessing import normalize
@@ -94,6 +94,7 @@ def spatial_autocorr(
     backend: str = "loky",
     show_progress_bar: bool = True,
     table_key: str | None = None,
+    geary_randomization: bool = False,
 ) -> pd.DataFrame | None:
     """
     Calculate Global Autocorrelation Statistic (Moran’s I  or Geary's C).
@@ -137,7 +138,16 @@ def spatial_autocorr(
         If `True`, weights in :attr:`anndata.AnnData.obsp` ``['{key}']`` are row-normalized,
         advised for analytic p-value calculation.
     %(n_perms)s
-        If `None`, only p-values under normality assumption are computed.
+        If ``None``, no simulations are run.
+    geary_randomization
+        For ``mode="geary"``, also compute ``var_rand``, the exact variance over all assignments
+        of each feature to the fixed graph, and ``pval_rand``, a normal approximation using
+        that variance. Unlike ``pval_norm``, this accounts for feature kurtosis. The default
+        alternative is positive spatial autocorrelation (small C); use ``two_tailed=True``
+        for either direction. The graph is converted to float64 before normalization.
+        Requires at least four observations, a zero diagonal and
+        finite nonnegative weights with a positive sum. Untestable features get NaN
+        p-values. Normal tails may be inaccurate for small samples or very sparse features.
     two_tailed
         If `True`, p-values are two-tailed, otherwise they are one-tailed.
     %(corr_method)s
@@ -160,6 +170,11 @@ def spatial_autocorr(
         - `'pval_norm'` - p-value under normality assumption.
         - `'var_norm'` - variance of `'score'` under normality assumption.
         - `'{{p_val}}_{{corr_method}}'` - the corrected p-values if ``corr_method != None`` .
+
+    If ``geary_randomization=True``, also returns:
+
+        - ``var_rand`` - variance of Geary's C under random reassignment to the graph.
+        - ``pval_rand`` - normal approximation using that variance, NaN for zero variance.
 
     If ``n_perms != None``, additionally returns the following columns:
 
@@ -233,6 +248,16 @@ def spatial_autocorr(
         raise NotImplementedError(f"Mode `{mode}` is not yet implemented.")
 
     g = adata.obsp[connectivity_key].copy()
+    if geary_randomization:
+        if mode != "geary":
+            raise ValueError("geary_randomization requires mode='geary'.")
+        if g.shape[0] < 4:
+            raise ValueError("Geary randomization requires at least 4 observations.")
+        g = csr_matrix(g, dtype=np.float64)
+        if np.any(g.diagonal() != 0):
+            raise ValueError("Geary randomization requires a zero diagonal.")
+        if not np.isfinite(g.data).all() or np.any(g.data < 0) or not np.any(g.data > 0):
+            raise ValueError("Expected finite, nonnegative weights with a positive sum.")
     if transformation:  # row-normalize
         normalize(g, norm="l1", axis=1, copy=False)
 
@@ -266,6 +291,21 @@ def spatial_autocorr(
         for pv in filter(lambda x: "pval" in x, df.columns):
             _, pvals_adj, _, _ = multipletests(df[pv].values, alpha=0.05, method=corr_method)
             df[f"{pv}_{corr_method}"] = pvals_adj
+
+    if geary_randomization:
+        var_rand = _geary_randomization_variance(vals, _g_moments(g))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            z = (score - 1.0) / np.sqrt(np.where(var_rand > 0, var_rand, np.nan))
+        p_rand = 2 * stats.norm.sf(np.abs(z)) if two_tailed else stats.norm.cdf(z)
+        df["var_rand"] = var_rand
+        df["pval_rand"] = p_rand
+        if corr_method is not None:
+            # A feature may have zero permutation variance even if it is nonconstant.
+            valid = np.isfinite(p_rand)
+            adjusted = np.full(len(df), np.nan)
+            if valid.any():
+                adjusted[valid] = multipletests(p_rand[valid], alpha=0.05, method=corr_method)[1]
+            df[f"pval_rand_{corr_method}"] = adjusted
 
     df.sort_values(by=params["stat"], ascending=params["ascending"], inplace=True)
 
@@ -477,6 +517,47 @@ def _p_value_calc(
     results["var_sim"] = var_sim
 
     return results
+
+
+def _geary_randomization_variance(vals: NDArrayA | spmatrix, moments: tuple[float, float, float]) -> NDArrayA:
+    """Exact permutation variance of Geary's C for each feature (Cliff & Ord, 1981).
+
+    See https://github.com/pysal/esda/blob/main/esda/geary.py (VC_rand).
+    Compute centered moments one row at a time, counting implicit zeros
+    without materializing the full dense feature-by-observation matrix.
+    """
+    n_features, n = vals.shape
+    rows = None
+    if issparse(vals):
+        rows = csr_matrix(vals)
+        if not rows.has_canonical_format:
+            rows = rows.copy()
+            rows.sum_duplicates()
+
+    k = np.full(n_features, np.nan)
+    for i in range(n_features):
+        if rows is None:
+            x = np.asarray(vals[i], dtype=np.float64).ravel()
+        else:
+            x = rows.data[rows.indptr[i] : rows.indptr[i + 1]].astype(np.float64, copy=False)
+        zeros = n - x.size
+        if not x.size or (not zeros and np.all(x == x[0])):
+            continue
+        mu = x.sum() / n
+        d2 = np.square(x - mu)
+        ss = d2.sum() + zeros * mu**2
+        if ss > 0:
+            k[i] = n * (np.square(d2).sum() + zeros * mu**4) / ss**2
+
+    s0, s1, s2 = moments
+    a = (n - 1) * s1 * (n**2 - 3 * n + 3 - (n - 1) * k)
+    b = (n - 1) * s2 * (n**2 + 3 * n - 6 - (n**2 - n + 2) * k) / 4
+    c = s0**2 * (n**2 - 3 - (n - 1) ** 2 * k)
+    numerator = a - b + c
+    # A degenerate permutation distribution may leave a small roundoff residual.
+    tol = 64 * np.finfo(float).eps * (np.abs(a) + np.abs(b) + np.abs(c))
+    numerator[np.abs(numerator) <= tol] = 0.0
+    return numerator / (n * (n - 2) * (n - 3) * s0**2)
 
 
 def _analytic_pval(score: NDArrayA, g: spmatrix | NDArrayA, params: dict[str, Any]) -> tuple[NDArrayA, float]:
